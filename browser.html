@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Legacy Browser Studio | Invoice Studio</title>
+  <link rel="stylesheet" href="./styles.css?v=2" />
+  <script defer src="./vendor/html2canvas-1.4.1.min.js"></script>
+  <script defer src="./vendor/jspdf-4.2.1.umd.min.js"></script>
+  <script defer src="./app.js?v=2"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>JSON Invoice &amp; Bill Studio</h1>
+      <span class="pill">100% Client-Side &bull; Zero Server Upload</span>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" id="btnTabGenerate" type="button">1. JSON Bill Generator</button>
+      <button class="tab-btn" id="btnTabIngest" type="button">2. Ingest PDF Template</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- TAB 1: JSON BILL GENERATOR -->
+    <section class="left-pane" id="paneGenerate">
+      <div class="pane-body">
+        <div class="card">
+          <div class="card-head">
+            <h2>Select Bill Template</h2>
+            <div class="toolbar">
+              <button class="btn btn-secondary btn-sm" id="btnExportPack" type="button" title="Export custom template JSON">Export Pack</button>
+              <button class="btn btn-danger btn-sm hidden" id="btnDeletePack" type="button">Delete</button>
+            </div>
+          </div>
+          <select id="templateSelect"></select>
+          <div class="desc" id="templateDesc"></div>
+        </div>
+
+        <div class="card editor-card">
+          <div class="card-head">
+            <h2>Order / Invoice Data (JSON)</h2>
+            <div class="toolbar">
+              <button class="btn btn-secondary btn-sm" id="btnResetJson" type="button">Load Sample</button>
+              <button class="btn btn-secondary btn-sm" id="btnFormatJson" type="button">Format</button>
+              <button class="btn btn-secondary btn-sm" id="btnCopyJson" type="button">Copy</button>
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+                Load .json
+                <input type="file" id="jsonFileInput" accept=".json,application/json" style="display:none;" />
+              </label>
+            </div>
+          </div>
+          <textarea id="jsonEditor" spellcheck="false" aria-label="Invoice JSON Data"></textarea>
+          <div id="jsonStatus" class="status-bar" role="status">Preparing preview&hellip;</div>
+        </div>
+
+        <div class="legal-note">
+          <strong>Legacy browser app:</strong> Use this page to recover or export saved packs. For new invoices, <a href="./index.html">use the local Python Studio</a>. Use only templates you own or are authorized to use.
+        </div>
+      </div>
+
+      <div id="exportStatus" class="status-bar hidden" role="status"></div>
+      <div class="pane-footer">
+        <button class="btn btn-secondary" id="btnDownloadHtml" type="button">Download HTML</button>
+        <button class="btn btn-secondary" id="btnPrintPdf" type="button">Print / Save as PDF</button>
+        <button class="btn btn-primary" id="btnDownloadPdf" type="button">Download PDF</button>
+      </div>
+    </section>
+
+    <!-- TAB 2: CLIENT-SIDE PDF INGESTOR -->
+    <section class="left-pane hidden" id="paneIngest">
+      <div class="pane-body">
+        <div class="card">
+          <div class="card-head">
+            <h2>Ingest Your Own PDF Bill Template</h2>
+          </div>
+          <p class="desc" style="margin-bottom: 12px;">
+            Select a sample PDF template owned by you or your organization. PDF.js extracts page dimensions, layout background, and text coordinates directly in your browser (nothing is uploaded to any server) and binds dynamic fields to JSON.
+          </p>
+
+          <div class="field-group">
+            <label for="pdfInput">1. Choose Sample PDF File</label>
+            <input type="file" id="pdfInput" accept=".pdf,application/pdf" />
+          </div>
+
+          <div class="field-group">
+            <label for="ingestId">2. Template ID (slug)</label>
+            <input type="text" id="ingestId" placeholder="e.g. my_company_letterhead" />
+          </div>
+
+          <div class="field-group">
+            <label for="ingestName">3. Display Name</label>
+            <input type="text" id="ingestName" placeholder="e.g. My Company Tax Invoice" />
+          </div>
+
+          <div id="ingestStatus" class="status-bar ok hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Import Saved Template Pack (.json)</h2>
+          </div>
+          <p class="desc" style="margin-bottom: 8px;">
+            Load a previously exported `.pack.json` template bundle into your browser.
+          </p>
+          <input type="file" id="importPackInput" accept=".json,application/json" />
+        </div>
+      </div>
+
+      <div class="pane-footer">
+        <button class="btn btn-primary" id="btnRunIngest" type="button">Extract &amp; Save Template in Browser</button>
+      </div>
+    </section>
+
+    <!-- LIVE PREVIEW -->
+    <section class="right-pane">
+      <div class="preview-header">
+        <span id="previewMeta">Live Print-Ready Preview</span>
+        <span>Tip: Edit JSON on the left <strong>or click any text in an ingested PDF preview</strong> to edit inline</span>
+      </div>
+      <div class="preview-scroll">
+        <iframe id="previewFrame" title="Rendered Invoice Preview" sandbox="allow-same-origin"></iframe>
+      </div>
+    </section>
+  </main>
+
+</body>
+</html>

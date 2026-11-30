@@ -1,13 +1,11 @@
 # JSON Invoice & Bill Studio
 
-100% client-side, serverless **JSON & PDF-Template Invoice Generator** hosted on GitHub Pages.
+[The website](https://tusharsk.github.io/json-bill-studio/) is a launch page for the local Python Invoice Studio. GitHub Pages serves the instructions, not the Python engine.
 
-- **Live App:** https://tusharsk.github.io/json-bill-studio/
-- **Generate:** Pick a layout, edit or load an order JSON object, check the preview, and select **Download PDF**. Use **Print / Save as PDF** for your browser's native printing, especially for long built-in invoices.
-- **Use a saved pack:** Open **Ingest PDF Template** and select **Import Saved Template Pack** for `.pack.json` files. **Load .json** is for order data, not template packs.
-- **Ingest a PDF:** Select a PDF template you are authorized to use. PDF.js is loaded when needed to read the file in your browser. Imported layouts stay fixed; check that the fields and totals shown are correct before exporting.
-- **Local processing:** The studio does not upload invoice data or PDFs. Imported packs are stored in your browser; export a pack to move it to another browser or device.
+From your existing invoice generator project folder, run `python bill_tool.py serve --open`. Keep the terminal open and use [the local Studio](http://127.0.0.1:8765/) on the same computer. No invoice data is sent to GitHub Pages.
 
-The direct download uses [html2canvas](https://github.com/niklasvh/html2canvas) and [jsPDF](https://github.com/parallax/jsPDF) served with this site under their MIT licenses. It renders the pages as images; native printing can preserve selectable text.
+[The legacy browser app](https://tusharsk.github.io/json-bill-studio/browser.html) remains available on the same origin to recover packs from the original browser and profile. Select a saved pack and click **Export Pack**. These `.pack.json` files are not directly compatible with the Python templates.
+
+The legacy app uses [html2canvas](https://github.com/niklasvh/html2canvas) and [jsPDF](https://github.com/parallax/jsPDF) under their MIT licenses.
 
 > **Authorized Use Notice:** Use this tool strictly to create legitimate invoices, bills of supply, or receipts for your own business, freelance work, or entities you are authorized to bill on behalf of.
