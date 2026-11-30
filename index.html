@@ -2,67 +2,42 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
-  <title>Invoice Studio | Run locally</title>
-  <style>
-    :root {
-      color-scheme: light;
-      font: 16px/1.6 system-ui, sans-serif;
-      color: #0f172a;
-      background: #f1f5f9;
-    }
-    main {
-      max-width: 44rem;
-      margin: 3rem auto;
-      padding: clamp(1.25rem, 5vw, 2.5rem);
-      border: 1px solid #cbd5e1;
-      border-radius: 0.75rem;
-      background: #fff;
-    }
-    h1 { margin: 0 0 0.65rem; line-height: 1.15; }
-    h2 { font-size: 1.15rem; }
-    li + li { margin-top: 0.5rem; }
-    a { color: #1d4ed8; }
-    .launch {
-      display: inline-block;
-      margin: 0.5rem 0;
-      padding: 0.65rem 1rem;
-      border-radius: 0.4rem;
-      background: #1d4ed8;
-      color: #fff;
-      font-weight: 600;
-    }
-    code { overflow-wrap: anywhere; }
-    pre {
-      padding: 0.75rem;
-      overflow: auto;
-      border-radius: 0.35rem;
-      background: #e2e8f0;
-    }
-    section { margin-top: 1.75rem; border-top: 1px solid #cbd5e1; }
-  </style>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'none'; base-uri 'none'; object-src 'none'" />
+  <title>Invoice Studio</title>
+  <link rel="stylesheet" href="./studio.css?v=3" />
+  <script defer src="./studio.js?v=3"></script>
 </head>
 <body>
+  <header>
+    <h1>Invoice Studio</h1>
+    <p>Create a PDF from JSON using the same standard invoice template and calculator as the local Python command.</p>
+  </header>
   <main>
-    <h1>Invoice Studio runs on your computer</h1>
-    <p>Use the original Python Studio for new invoices. Its browser form and command line use the same PDF generator. GitHub Pages only hosts these instructions; there is no upload or invoice generation on this page.</p>
-
-    <h2>Start the local Studio</h2>
-    <ol>
-      <li>Open a terminal in your existing invoice generator project folder.</li>
-      <li>On first setup, install the dependencies: <code>python -m pip install -r requirements.txt</code>. PDF export requires Edge or Chrome.</li>
-      <li>Run this command and keep the terminal open:
-        <pre><code>python bill_tool.py serve --open</code></pre>
-      </li>
-    </ol>
-    <a class="launch" href="http://127.0.0.1:8765/" rel="noreferrer">Open local Studio</a>
-    <p>Open the link on the same computer where the Studio is running. If it does not connect, check that the command above is still running.</p>
-
-    <section>
-      <h2>Recover a saved browser pack</h2>
-      <p>Open the <a href="./browser.html">legacy browser app</a> in the same browser and profile you used before. Select your saved pack and click <strong>Export Pack</strong>. Browser packs are not directly compatible with the Python templates.</p>
+    <section class="input-panel" aria-labelledby="inputTitle">
+      <h2 id="inputTitle">Invoice data</h2>
+      <p>Paste your order JSON or choose a file. Enter your own business details and invoice number; the website does not use your local invoice counter.</p>
+      <div class="actions">
+        <button id="sampleButton" type="button">Load sample</button>
+        <label class="file-label">Load order JSON <input id="orderFile" type="file" accept=".json,application/json" /></label>
+      </div>
+      <label class="editor-label" for="orderJson">Order JSON</label>
+      <textarea id="orderJson" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      <div class="actions">
+        <button id="previewButton" type="button">Generate preview</button>
+        <button id="printButton" type="button" class="primary" disabled>Print / Save as PDF</button>
+      </div>
+      <p id="studioStatus" role="status">Preparing the studio...</p>
+      <p class="note">Invoice data is processed in this browser, not uploaded. Use only accurate transaction details for a business you are authorized to bill for.</p>
+    </section>
+    <section class="preview-panel" aria-labelledby="previewTitle">
+      <h2 id="previewTitle">Invoice preview</h2>
+      <iframe id="invoicePreview" title="Rendered invoice" sandbox></iframe>
     </section>
   </main>
+  <footer>
+    <a href="./browser.html">Recover saved packs in the legacy browser app</a>
+  </footer>
 </body>
 </html>
