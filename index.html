@@ -5,8 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>JSON Invoice &amp; Bill Studio</title>
   <link rel="stylesheet" href="./styles.css" />
-  <!-- Mozilla PDF.js for 100% client-side PDF template layout ingestion -->
+  <!-- Client-side PDF parsing (PDF.js) & direct 1-click PDF generation (html2canvas + jsPDF) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" crossorigin="anonymous"></script>
 </head>
 <body>
   <header>
@@ -59,8 +61,9 @@
       </div>
 
       <div class="pane-footer">
-        <button class="btn btn-secondary" id="btnDownloadHtml" type="button">Download HTML</button>
-        <button class="btn btn-primary" id="btnPrintPdf" type="button">Print / Save as PDF</button>
+        <button class="btn btn-secondary" id="btnDownloadHtml" type="button">HTML</button>
+        <button class="btn btn-secondary" id="btnPrintPdf" type="button">Print</button>
+        <button class="btn btn-primary" id="btnDownloadPdf" type="button">Download PDF</button>
       </div>
     </section>
 
@@ -113,7 +116,7 @@
     <section class="right-pane">
       <div class="preview-header">
         <span id="previewMeta">Live Print-Ready Preview</span>
-        <span>Tip: In the Print dialog, choose <strong>Destination: Save as PDF</strong></span>
+        <span>Tip: Edit JSON on the left <strong>or click any text in an ingested PDF preview</strong> to edit inline</span>
       </div>
       <div class="preview-scroll">
         <iframe id="previewFrame" title="Rendered Invoice Preview"></iframe>

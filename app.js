@@ -162,7 +162,28 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-/* --------------------- Invoice Context Calculation Engine ------------------ */
+function amountToWordsEternal(amount) {
+  const amt = Math.abs(round2(amount));
+  const whole = Math.floor(amt);
+  const fraction = Math.round((amt - whole) * 100);
+  let res = `${intToWordsIndian(whole, false)} Rupees`;
+  if (fraction > 0) {
+    res += ` And ${twoDigitsWords(fraction)} Paisa`;
+  }
+  return `${res} Only`;
+}
+
+function formatPlaceOfSupply(rawPos, compact = false) {
+  const s = String(rawPos || "").trim().replace(/\s+/g, " ");
+  if (!s) return "";
+  return compact
+    ? s.replace(/\s*\(\s*([^)]+?)\s*\)/g, "($1)")
+    : s.replace(/\s*\(\s*([^)]+?)\s*\)/g, " ($1)");
+}
+
+function trunc2(val) {
+  return Math.floor((val + 1e-7) * 100) / 100;
+}
 
 function computeInvoiceContext(orderData, defaults = {}) {
   const company = { ...(defaults.company || {}), ...(orderData.company || {}), ...(orderData.seller || {}) };
@@ -839,6 +860,20 @@ const BUILTIN_PACKS = [
 
 /* ----------------- Custom Ingested PDF Pack Renderer & Storage ------------- */
 
+const bgImageCache = new Map();
+
+function loadImageCached(dataUrl) {
+  if (bgImageCache.has(dataUrl)) return bgImageCache.get(dataUrl);
+  const p = new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = dataUrl;
+  });
+  bgImageCache.set(dataUrl, p);
+  return p;
+}
+
 function loadCustomPacks() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_PACKS);
@@ -852,59 +887,328 @@ function saveCustomPacks(packs) {
   localStorage.setItem(STORAGE_KEY_PACKS, JSON.stringify(packs));
 }
 
-function resolveIngestedText(rawText, ctx, detected) {
-  let out = rawText;
+function computeStructuredPdfMath(orderData, detected = {}) {
+  const dates = parseDates(orderData.date || detected.date);
+  const cgstRate = toNum(orderData.cgst_rate ?? detected.cgst_rate, 2.5);
+  const sgstRate = toNum(orderData.sgst_rate ?? detected.sgst_rate, 2.5);
 
-  // 1. User-specified custom text replacements in JSON: "replacements": {"Old": "New"}
-  if (ctx.replacements && typeof ctx.replacements === "object") {
-    for (const [k, v] of Object.entries(ctx.replacements)) {
-      if (k && out.includes(k)) {
-        out = out.split(k).join(String(v));
-      }
-    }
+  const rawItems = Array.isArray(orderData.items) && orderData.items.length > 0
+    ? orderData.items
+    : [{ name: "Sample Item", qty: 1, rate: 100 }];
+
+  let totalGrossBeforeDisc = 0;
+  let hasExplicitItemDisc = false;
+  const prep = rawItems.map((it, idx) => {
+    const qty = toNum(it.qty ?? it.quantity, 1);
+    const rate = toNum(it.rate ?? it.price, 0);
+    const gross = it.gross_value !== undefined ? round2(toNum(it.gross_value)) : round2(qty * rate);
+    const disc = round2(toNum(it.discount, 0));
+    if (disc > 0) hasExplicitItemDisc = true;
+    totalGrossBeforeDisc = round2(totalGrossBeforeDisc + gross);
+    const cleanName = String(it.name || `Item ${idx + 1}`).trim();
+    const label = /^\d+(\.\d+)?\s*x\s+/i.test(cleanName) ? cleanName : `${fmtQty(qty)} x ${cleanName}`;
+    return { label, qty, gross, disc };
+  });
+
+  const billDisc = round2(toNum(orderData.discount, 0));
+  if (billDisc > 0 && !hasExplicitItemDisc && totalGrossBeforeDisc > 0) {
+    let allocated = 0;
+    prep.forEach((p, i) => {
+      const share = i === prep.length - 1
+        ? Math.max(0, round2(billDisc - allocated))
+        : round2((billDisc * p.gross) / totalGrossBeforeDisc);
+      allocated = round2(allocated + share);
+      p.disc = Math.min(p.gross, share);
+    });
   }
 
-  // 2. Auto-detected dynamic fields from sample PDF
-  const pairs = [
-    [detected.first_item_particulars, ctx.line_items[0]?.particulars],
+  let itemsGross = 0;
+  let itemsDisc = 0;
+  let itemsNet = 0;
+  let itemsExactCgst = 0;
+  let itemsExactSgst = 0;
+  let itemsExactTotal = 0;
+
+  prep.forEach(p => {
+    const net = Math.max(0, round2(p.gross - p.disc));
+    const exC = (net * cgstRate) / 100;
+    const exS = (net * sgstRate) / 100;
+    const exT = net + exC + exS;
+    itemsGross = round2(itemsGross + p.gross);
+    itemsDisc = round2(itemsDisc + p.disc);
+    itemsNet = round2(itemsNet + net);
+    itemsExactCgst += exC;
+    itemsExactSgst += exS;
+    itemsExactTotal += exT;
+  });
+
+  const delivGross = round2(toNum(orderData.delivery_charge ?? detected.delivery_charge, 0));
+  const delivDisc = round2(toNum(orderData.delivery_discount, 0));
+  const delivNet = Math.max(0, round2(delivGross - delivDisc));
+  const delivExC = (delivNet * cgstRate) / 100;
+  const delivExS = (delivNet * sgstRate) / 100;
+  const delivTotal = round2(delivNet + delivExC + delivExS);
+
+  const pkgGross = round2(toNum(orderData.packaging_charge ?? detected.packaging_charge, 0));
+  const pkgDisc = round2(toNum(orderData.packaging_discount, 0));
+  const pkgNet = Math.max(0, round2(pkgGross - pkgDisc));
+  const pkgExC = (pkgNet * cgstRate) / 100;
+  const pkgExS = (pkgNet * sgstRate) / 100;
+  const pkgTotal = round2(pkgNet + pkgExC + pkgExS);
+
+  const grandNet = round2(itemsNet + delivNet + pkgNet);
+  const grandExC = itemsExactCgst + delivExC + pkgExC;
+  const grandExS = itemsExactSgst + delivExS + pkgExS;
+  const grandTotal = round2(itemsExactTotal + delivTotal + pkgTotal);
+
+  const pfTaxable = round2(toNum(orderData.platform_fee ?? detected.platform_fee, 14.99));
+  const pfCgst = round2((pfTaxable * 9) / 100);
+  const pfSgst = round2((pfTaxable * 9) / 100);
+  const pfTotal = round2(pfTaxable + pfCgst + pfSgst);
+
+  const fmtItemGross = Number.isInteger(itemsGross) ? String(itemsGross) : itemsGross.toFixed(2);
+
+  return {
+    dates,
+    item_particulars: prep.map(p => p.label).join(", "),
+    item_gross: fmtItemGross,
+    items_gross_2d: itemsGross.toFixed(2),
+    items_disc: itemsDisc.toFixed(2),
+    items_net: itemsNet.toFixed(2),
+    cgst_rate: `${cgstRate.toFixed(2)}%`,
+    sgst_rate: `${sgstRate.toFixed(2)}%`,
+    items_cgst: trunc2(itemsExactCgst).toFixed(2),
+    items_sgst: trunc2(itemsExactSgst).toFixed(2),
+    items_total: round2(itemsExactTotal).toFixed(2),
+    deliv_gross: delivGross.toFixed(2),
+    deliv_disc: delivDisc.toFixed(2),
+    deliv_net: delivNet.toFixed(2),
+    deliv_cgst: trunc2(delivExC).toFixed(2),
+    deliv_sgst: trunc2(delivExS).toFixed(2),
+    deliv_total: delivTotal.toFixed(2),
+    pkg_gross: pkgGross.toFixed(2),
+    pkg_disc: pkgDisc.toFixed(2),
+    pkg_net: pkgNet.toFixed(2),
+    pkg_cgst: trunc2(pkgExC).toFixed(2),
+    pkg_sgst: trunc2(pkgExS).toFixed(2),
+    pkg_total: pkgTotal.toFixed(2),
+    grand_net: grandNet.toFixed(2),
+    grand_cgst: trunc2(grandExC).toFixed(2),
+    grand_sgst: trunc2(grandExS).toFixed(2),
+    grand_total_num: grandTotal,
+    grand_total: grandTotal.toFixed(2),
+    words_eternal: amountToWordsEternal(grandTotal),
+    words_standard: amountToWords(grandTotal, "INR", "indian"),
+    pf_taxable: pfTaxable.toFixed(2),
+    pf_cgst: pfCgst.toFixed(2),
+    pf_sgst: pfSgst.toFixed(2),
+    pf_total: pfTotal.toFixed(2)
+  };
+}
+
+function resolveSpanValue(it, orderData, ctx, pdfMath, detected) {
+  const rep = orderData.replacements || {};
+  if (Object.prototype.hasOwnProperty.call(rep, it.id)) {
+    return String(rep[it.id]);
+  }
+  if (Object.prototype.hasOwnProperty.call(rep, it.str)) {
+    return String(rep[it.str]);
+  }
+
+  const cust = orderData.customer || {};
+  const comp = { ...(orderData.company || {}), ...(orderData.restaurant || {}) };
+  const role = it.role || "";
+
+  switch (role) {
+    case "invoice_number":
+      return String(orderData.invoice_number ?? it.str);
+    case "platform_invoice_number":
+      return String(orderData.platform_invoice_number ?? it.str);
+    case "date_dmy":
+      return pdfMath.dates.dmy;
+    case "date_iso":
+      return pdfMath.dates.iso;
+    case "customer_name":
+      return String(cust.name ?? it.str);
+    case "customer_address":
+      return String(cust.address ?? cust.delivery_address ?? it.str);
+    case "customer_address_wrap": {
+      const newAddr = String(cust.address ?? cust.delivery_address ?? "");
+      if (!newAddr || newAddr === detected.customer_address) return it.str;
+      return newAddr;
+    }
+    case "customer_address_cont": {
+      const newAddr = String(cust.address ?? cust.delivery_address ?? "");
+      if (newAddr && newAddr !== detected.customer_address) return "";
+      return it.str;
+    }
+    case "customer_gstin":
+      return String(cust.gstin ?? cust.tax_id ?? it.str);
+    case "place_of_supply_spaced":
+      return formatPlaceOfSupply(cust.place_of_supply ?? orderData.place_of_supply ?? it.str, false);
+    case "place_of_supply_compact":
+      return formatPlaceOfSupply(cust.place_of_supply ?? orderData.place_of_supply ?? it.str, true);
+    case "legal_entity_name":
+      return String(comp.legal_entity_name ?? it.str);
+    case "company_name":
+      return String(comp.name ?? it.str);
+    case "company_address":
+      return String(comp.address ?? it.str);
+    case "company_gstin":
+      return String(comp.gstin ?? comp.tax_id ?? it.str);
+    case "company_fssai":
+      return String(comp.fssai ?? it.str);
+
+    // Page 1 9-column tax table bindings
+    case "p1_item_particulars": return pdfMath.item_particulars;
+    case "p1_item_gross":       return pdfMath.item_gross;
+    case "p1_item_disc":        return pdfMath.items_disc;
+    case "p1_item_net":         return pdfMath.items_net;
+    case "p1_cgst_rate":        return pdfMath.cgst_rate;
+    case "p1_item_cgst":        return pdfMath.items_cgst;
+    case "p1_sgst_rate":        return pdfMath.sgst_rate;
+    case "p1_item_sgst":        return pdfMath.items_sgst;
+    case "p1_item_total":       return pdfMath.items_total;
+
+    case "p1_items_tot_gross":  return pdfMath.items_gross_2d;
+    case "p1_items_tot_disc":   return pdfMath.items_disc;
+    case "p1_items_tot_net":    return pdfMath.items_net;
+    case "p1_items_tot_cgst":   return pdfMath.items_cgst;
+    case "p1_items_tot_sgst":   return pdfMath.items_sgst;
+    case "p1_items_tot_total":  return pdfMath.items_total;
+
+    case "p1_deliv_gross":      return pdfMath.deliv_gross;
+    case "p1_deliv_disc":       return pdfMath.deliv_disc;
+    case "p1_deliv_net":        return pdfMath.deliv_net;
+    case "p1_deliv_cgst":       return pdfMath.deliv_cgst;
+    case "p1_deliv_sgst":       return pdfMath.deliv_sgst;
+    case "p1_deliv_total":      return pdfMath.deliv_total;
+
+    case "p1_pkg_gross":        return pdfMath.pkg_gross;
+    case "p1_pkg_disc":         return pdfMath.pkg_disc;
+    case "p1_pkg_net":          return pdfMath.pkg_net;
+    case "p1_pkg_cgst":         return pdfMath.pkg_cgst;
+    case "p1_pkg_sgst":         return pdfMath.pkg_sgst;
+    case "p1_pkg_total":        return pdfMath.pkg_total;
+
+    case "p1_grand_net":        return pdfMath.grand_net;
+    case "p1_grand_cgst":       return pdfMath.grand_cgst;
+    case "p1_grand_sgst":       return pdfMath.grand_sgst;
+    case "p1_grand_total":      return pdfMath.grand_total;
+
+    case "amount_in_words":
+      return detected.words_style === "eternal"
+        ? pdfMath.words_eternal
+        : ctx.totals.amount_in_words;
+
+    case "settled_note_p1":
+      return `Amount of INR ${pdfMath.grand_total} settled digitally against Order ID ${ctx.order_number} dated ${pdfMath.dates.iso}.`;
+
+    case "p2_pf_taxable":       return pdfMath.pf_taxable;
+    case "p2_pf_cgst":          return pdfMath.pf_cgst;
+    case "p2_pf_sgst":          return pdfMath.pf_sgst;
+    case "p2_pf_total":         return pdfMath.pf_total;
+    case "settled_note_p2":
+      return `${pdfMath.pf_total} settled through digital mode/payment received against Order id ${ctx.order_number} dated ${pdfMath.dates.iso}.`;
+
+    // Generic PDF table / total bindings
+    case "generic_grand_total":
+      return `${ctx.currency}${ctx.totals.grand_total_fmt}`;
+    case "generic_item_name":
+      return ctx.line_items[0]?.name ?? it.str;
+    case "generic_item_qty":
+      return ctx.line_items[0]?.qty_fmt ?? it.str;
+    case "generic_item_rate":
+      return ctx.line_items[0]?.rate_fmt ?? it.str;
+    case "generic_item_amount":
+      return ctx.line_items[0]?.amount_fmt ?? it.str;
+    default:
+      break;
+  }
+
+  // Substring fallback for arbitrary replacements
+  let out = it.str;
+  for (const [k, v] of Object.entries(rep)) {
+    if (k && out.includes(k)) {
+      out = out.split(k).join(String(v));
+    }
+  }
+  const fallbackPairs = [
     [detected.invoice_number, ctx.bill.invoice_number],
     [detected.order_number, ctx.order_number],
     [detected.customer_name, ctx.customer.name],
-    [detected.customer_address, ctx.customer.address],
-    [detected.date, ctx.bill.date_dmy],
-    [detected.amount_in_words, ctx.totals.amount_in_words],
-    [detected.grand_total, ctx.totals.grand_total_fmt]
+    [detected.date, pdfMath.dates.dmy]
   ];
-
-  for (const [needle, replacement] of pairs) {
-    if (needle && String(needle).length >= 3 && replacement !== undefined && out.includes(needle)) {
-      out = out.split(needle).join(String(replacement));
+  for (const [needle, repl] of fallbackPairs) {
+    if (needle && String(needle).length >= 4 && repl !== undefined && out.includes(needle)) {
+      out = out.split(needle).join(String(repl));
     }
   }
   return out;
 }
 
-function renderIngestedPack(pack, ctx) {
+async function renderIngestedPackAsync(pack, orderData, ctx) {
   const pages = pack.pages || [];
   const first = pages[0] || { width_pt: 595.28, height_pt: 841.89, width_px: 794, height_px: 1122 };
   const detected = pack.detected || {};
+  const pdfMath = computeStructuredPdfMath(orderData, detected);
+  const scale = pack.render_scale || 2.0;
 
-  const pagesHtml = pages.map(pg => {
-    const overlays = (pg.items || []).map(it => {
-      const updated = resolveIngestedText(it.str, ctx, detected);
-      if (updated === it.str) return "";
-      const bg = it.bg || "#ffffff";
-      return `<div style="position:absolute;left:${it.x - 1}px;top:${it.y - 1}px;min-width:${it.w + 4}px;height:${it.h + 3}px;background:${bg};font-size:${it.font_px}px;font-weight:${it.bold ? 700 : 400};line-height:1.1;white-space:pre;color:#000;">${escapeHtml(updated)}</div>`;
+  const renderedPages = [];
+  for (const pg of pages) {
+    const resolvedItems = (pg.items || []).map(it => {
+      const updated = resolveSpanValue(it, orderData, ctx, pdfMath, detected);
+      return { it, updated, changed: updated !== it.str };
+    });
+
+    // Erase changed spans directly on an offscreen canvas so old PDF pixels NEVER bleed through!
+    let bgUrl = pg.bg_data_url;
+    const changedList = resolvedItems.filter(r => r.changed);
+    if (changedList.length > 0) {
+      const img = await loadImageCached(pg.bg_data_url);
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const c2d = canvas.getContext("2d");
+      c2d.drawImage(img, 0, 0);
+      for (const { it } of changedList) {
+        c2d.fillStyle = it.bg || "#ffffff";
+        c2d.fillRect(
+          Math.max(0, (it.x - 1.5) * scale),
+          Math.max(0, (it.y - 1.2) * scale),
+          (it.w + 3.5) * scale,
+          (it.h + 2.6) * scale
+        );
+      }
+      bgUrl = canvas.toDataURL("image/png");
+    }
+
+    const spansHtml = resolvedItems.map(({ it, updated, changed }) => {
+      if (updated === "" && changed) return "";
+      const align = it.align || "left";
+      let posCss = `left:${it.x}px;top:${it.y}px;`;
+      if (align === "right" && it.right !== undefined) {
+        posCss = `right:${Math.round((pg.width_px - it.right) * 10) / 10}px;top:${it.y}px;text-align:right;`;
+      } else if (align === "center") {
+        posCss = `left:${it.x - 10}px;width:${it.w + 20}px;top:${it.y}px;text-align:center;`;
+      }
+      const wrapCss = it.role === "customer_address_wrap"
+        ? `width:${it.wrap_w || 308}px;white-space:normal;line-height:1.18;`
+        : "white-space:pre;line-height:1.12;";
+      // Unchanged spans are transparent interactive click-to-edit hotspots; changed spans render crisp text
+      const colorCss = changed ? "color:#000000;" : "color:transparent;";
+      return `<div class="pdf-span ${changed ? "is-edited" : "is-hotspot"}" contenteditable="true" spellcheck="false" data-span-id="${escapeHtml(it.id)}" data-orig="${escapeHtml(it.str)}" title="Click to edit inline" style="position:absolute;${posCss}${wrapCss}min-width:${Math.max(10, it.w)}px;min-height:${it.h}px;font-size:${it.font_px}px;font-weight:${it.bold ? 700 : 400};${colorCss}">${escapeHtml(updated)}</div>`;
     }).join("\n");
 
-    return `
-      <div class="pdf-page" style="width:${pg.width_px}px;height:${pg.height_px - 0.5}px;">
-        <img src="${pg.bg_data_url}" style="width:100%;height:100%;display:block;" alt="" />
-        ${overlays}
-      </div>`;
-  }).join("\n");
+    renderedPages.push(`
+      <div class="pdf-page" data-pt-w="${pg.width_pt}" data-pt-h="${pg.height_pt}" style="width:${pg.width_px}px;height:${pg.height_px - 0.5}px;">
+        <img src="${bgUrl}" style="width:100%;height:100%;display:block;" alt="" />
+        ${spansHtml}
+      </div>`);
+  }
 
-  return `<!DOCTYPE html>
+  return {
+    html: `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -912,61 +1216,317 @@ function renderIngestedPack(pack, ctx) {
   <style>
     @page { size: ${first.width_pt}pt ${first.height_pt}pt; margin: 0; }
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    html, body { background: #fff; font-family: Arial, Helvetica, sans-serif; }
+    html, body { width: ${first.width_px}px; background: #fff; font-family: Arial, "Liberation Sans", Helvetica, sans-serif; }
     .pdf-page { position: relative; overflow: hidden; background: #fff; }
     .pdf-page + .pdf-page { break-before: page; page-break-before: always; }
+    .pdf-span { outline: none; cursor: text; border-radius: 2px; }
+    .pdf-span:hover { outline: 1px dashed rgba(37, 99, 235, 0.55); }
+    .pdf-span:focus { color: #000000 !important; background: #ffffff !important; outline: 1.5px solid #2563eb; z-index: 20; padding: 0 2px; }
+    @media print {
+      .pdf-span:hover, .pdf-span:focus { outline: none !important; }
+    }
   </style>
 </head>
 <body>
-${pagesHtml}
+${renderedPages.join("\n")}
+<script>
+  document.querySelectorAll('.pdf-span').forEach(el => {
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); el.blur(); }
+    });
+    el.addEventListener('blur', () => {
+      const spanId = el.getAttribute('data-span-id');
+      const orig = el.getAttribute('data-orig');
+      const val = el.innerText.replace(/\\r?\\n$/, '');
+      if (val !== orig || el.classList.contains('is-edited')) {
+        window.parent.postMessage({ type: 'INLINE_SPAN_EDIT', spanId, orig, value: val }, '*');
+      }
+    });
+  });
+</script>
 </body>
-</html>`;
+</html>`,
+    displayTotal: detected.has_p1_tax_table ? pdfMath.grand_total : ctx.totals.grand_total_fmt
+  };
 }
 
 /* --------------------- Browser PDF.js Ingestion Pipeline ------------------- */
 
-function detectMetadataFromLines(lines) {
-  const joined = lines.join("\n");
+function sampleCleanBackgroundHex(cctx, canvasW, canvasH, x, y, w, h, scale) {
+  const probePoints = [
+    [x - 3, y + h * 0.5],
+    [x + w + 3, y + h * 0.5],
+    [x + 2, y - 3],
+    [x + w * 0.5, y - 3]
+  ];
+  let best = [255, 255, 255];
+  let bestSum = -1;
+  for (const [px, py] of probePoints) {
+    const sx = Math.max(0, Math.min(canvasW - 1, Math.round(px * scale)));
+    const sy = Math.max(0, Math.min(canvasH - 1, Math.round(py * scale)));
+    const d = cctx.getImageData(sx, sy, 1, 1).data;
+    const sum = d[0] + d[1] + d[2];
+    if (sum > bestSum) {
+      bestSum = sum;
+      best = [d[0], d[1], d[2]];
+    }
+  }
+  if (best[0] > 242 && best[1] > 242 && best[2] > 242) return "#ffffff";
+  return "#" + best.map(v => v.toString(16).padStart(2, "0")).join("");
+}
+
+function groupSpansIntoRows(spans) {
+  const sorted = [...spans].sort((a, b) => (Math.abs(a.y - b.y) <= 3.5 ? a.x - b.x : a.y - b.y));
+  const rows = [];
+  for (const sp of sorted) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(sp.y - last.y) <= 3.5) {
+      last.spans.push(sp);
+    } else {
+      rows.push({ y: sp.y, spans: [sp] });
+    }
+  }
+  rows.forEach(r => r.spans.sort((a, b) => a.x - b.x));
+  return rows;
+}
+
+function tagP1NineColNumericSpans(numSpans, prefix) {
+  for (const sp of numSpans) {
+    sp.align = "right";
+    const r = sp.right;
+    if (r >= 200 && r <= 290) sp.role = `${prefix}_gross`;
+    else if (r > 290 && r <= 368) sp.role = `${prefix}_disc`;
+    else if (r > 368 && r <= 445) sp.role = `${prefix}_net`;
+    else if (r > 445 && r <= 505 && sp.str.includes("%")) sp.role = "p1_cgst_rate";
+    else if (r > 505 && r <= 570) sp.role = `${prefix}_cgst`;
+    else if (r > 570 && r <= 630 && sp.str.includes("%")) sp.role = "p1_sgst_rate";
+    else if (r > 630 && r <= 695) sp.role = `${prefix}_sgst`;
+    else if (r > 695 && r <= 780) sp.role = `${prefix}_total`;
+  }
+}
+
+function analyzeAndTagPages(pagesOut) {
   const det = {
     invoice_number: "",
+    platform_invoice_number: "",
     order_number: "",
     date: "",
     customer_name: "",
     customer_address: "",
+    customer_gstin: "",
     place_of_supply: "",
+    legal_entity_name: "",
+    company_name: "",
+    company_address: "",
+    company_gstin: "",
+    company_fssai: "",
     amount_in_words: "",
+    words_style: "indian",
     grand_total: "",
-    first_item_particulars: "",
+    has_p1_tax_table: false,
+    cgst_rate: 2.5,
+    sgst_rate: 2.5,
+    discount: 0,
+    delivery_charge: 0,
+    packaging_charge: 0,
+    platform_fee: 14.99,
     items: []
   };
 
-  const rules = [
-    ["invoice_number", /Invoice\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Za-z0-9/\-_]{4,})/i],
-    ["order_number", /Order\s*(?:ID|No\.?|Number|#)\s*[:\-]?\s*([A-Za-z0-9/\-_]{4,})/i],
-    ["date", /(?:Invoice\s*Date|Order\s*Date|Date)\s*[:\-]?\s*(\d{1,4}[/\-]\d{1,2}[/\-]\d{1,4})/i],
-    ["customer_name", /(?:^|\n)[ \t]*(?:Customer\s*Name|Buyer\s*Name|Name)\s*[:\-][ \t]*(.+)/i],
-    ["customer_address", /(?:Delivery\s*Address|Billing\s*Address|Customer\s*Address)\s*[:\-][ \t]*(.+)/i],
-    ["place_of_supply", /Place\s*of\s*Supply\s*[:\-][ \t]*(.+)/i],
-    ["amount_in_words", /((?:Rupees\s+[A-Za-z ]+Only|[A-Za-z ]+Rupees(?:\s+And\s+[A-Za-z ]+Paisa)?\s+Only))/i]
-  ];
+  for (const pg of pagesOut) {
+    const rows = groupSpansIntoRows(pg.items);
 
-  for (const [k, rx] of rules) {
-    const m = joined.match(rx);
-    if (m) det[k] = m[1].trim();
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx];
+      const spans = row.spans;
+      const first = spans[0];
+      const rowText = spans.map(s => s.str).join(" ").trim();
+
+      // 1. Settlement notes
+      for (const sp of spans) {
+        const mP1 = sp.str.match(/Amount of INR\s+([0-9.,]+)\s+settled digitally against Order ID\s+(\S+)\s+dated\s+(\S+?)\.?$/i);
+        if (mP1) {
+          sp.role = "settled_note_p1";
+          if (!det.order_number) det.order_number = mP1[2];
+          if (!det.date) det.date = mP1[3];
+        }
+        const mP2 = sp.str.match(/([0-9.,]+)\s+settled through digital mode\/payment received against Order id\s+(\S+)\s+dated\s+(\S+?)\.?$/i);
+        if (mP2) {
+          sp.role = "settled_note_p2";
+          if (!det.order_number) det.order_number = mP2[2];
+        }
+      }
+
+      // 2. Pairwise Label -> Value spans on the same horizontal row
+      for (let sIdx = 0; sIdx < spans.length - 1; sIdx++) {
+        const lbl = spans[sIdx].str.trim();
+        const valSpan = spans[sIdx + 1];
+        const val = valSpan.str.trim();
+
+        if (/^Legal Entity Name\s*:/i.test(lbl)) {
+          valSpan.role = "legal_entity_name";
+          if (!det.legal_entity_name) det.legal_entity_name = val;
+        } else if (/^(?:Restaurant Name|Company Name|Sold By)\s*:/i.test(lbl)) {
+          valSpan.role = "company_name";
+          if (!det.company_name) det.company_name = val;
+        } else if (/^Restaurant Address\s*:/i.test(lbl)) {
+          valSpan.role = "company_address";
+          if (!det.company_address) det.company_address = val;
+        } else if (/^Restaurant GSTIN\s*:/i.test(lbl)) {
+          valSpan.role = "company_gstin";
+          if (!det.company_gstin) det.company_gstin = val;
+        } else if (/^Restaurant FSSAI\s*:/i.test(lbl)) {
+          valSpan.role = "company_fssai";
+          if (!det.company_fssai) det.company_fssai = val;
+        } else if (/^Invoice\s*(?:No\.?|Number|#)\s*:?$/i.test(lbl)) {
+          if (!det.invoice_number || det.invoice_number === val) {
+            det.invoice_number = val;
+            valSpan.role = "invoice_number";
+          } else {
+            det.platform_invoice_number = val;
+            valSpan.role = "platform_invoice_number";
+          }
+        } else if (/^(?:Order\s*(?:No\.?|ID|Number|#))\s*:?$/i.test(lbl)) {
+          valSpan.role = "order_number";
+          if (!det.order_number) det.order_number = val;
+        } else if (/^(?:Invoice Date|Order Date|Date)\s*:?$/i.test(lbl)) {
+          valSpan.role = /^\d{4}-\d{2}-\d{2}$/.test(val) ? "date_iso" : "date_dmy";
+          if (!det.date) det.date = val;
+        } else if (/^(?:Customer Name|Buyer Name|Name)\s*:$/i.test(lbl)) {
+          valSpan.role = "customer_name";
+          if (!det.customer_name) det.customer_name = val;
+        } else if (/^(?:Delivery Address|Billing Address|Customer Address)\s*:$/i.test(lbl)) {
+          // Check if next row has a wrapped address continuation line on left column
+          const nextRow = rows[rIdx + 1];
+          const contSpan = nextRow && (nextRow.y - row.y <= 18)
+            ? nextRow.spans.find(ns => Math.abs(ns.x - spans[sIdx].x) <= 15 && !/^[A-Za-z ]+:/i.test(ns.str))
+            : null;
+          if (contSpan) {
+            valSpan.role = "customer_address_wrap";
+            valSpan.wrap_w = 308;
+            contSpan.role = "customer_address_cont";
+            if (!det.customer_address) det.customer_address = `${val} ${contSpan.str.trim()}`;
+          } else {
+            valSpan.role = "customer_address";
+            if (!det.customer_address) det.customer_address = val;
+          }
+        } else if (/^(?:State name and )?Place of Supply\s*:$/i.test(lbl)) {
+          valSpan.role = /\S\(/.test(val) ? "place_of_supply_compact" : "place_of_supply_spaced";
+          if (!det.place_of_supply) det.place_of_supply = val;
+        } else if (/^GSTIN\s*:$/i.test(lbl) && val.toUpperCase() === "UNREGISTERED") {
+          valSpan.role = "customer_gstin";
+          det.customer_gstin = val;
+        } else if (/^Amount\s*\(in words\)\s*:$/i.test(lbl)) {
+          valSpan.role = "amount_in_words";
+          det.amount_in_words = val;
+          if (!/^Rupees\b/i.test(val) && /\bRupees\b/i.test(val)) {
+            det.words_style = "eternal";
+          }
+        }
+      }
+
+      // 3. Block-style "BILL TO" header (used by standard A4 invoices)
+      if (/^bill\s*to\s*:?$/i.test(rowText) && rows[rIdx + 1]) {
+        const nameSp = rows[rIdx + 1].spans[0];
+        if (nameSp && nameSp.x < 300) {
+          nameSp.role = "customer_name";
+          if (!det.customer_name) det.customer_name = nameSp.str.trim();
+        }
+        if (rows[rIdx + 2]) {
+          const addrSp = rows[rIdx + 2].spans[0];
+          if (addrSp && addrSp.x < 300 && !/^(phone|email|gstin|place)/i.test(addrSp.str)) {
+            addrSp.role = "customer_address";
+            if (!det.customer_address) det.customer_address = addrSp.str.trim();
+          }
+        }
+      }
+
+      // 4. Multi-column Restaurant Tax Invoice Table rows (Page 1)
+      const itemMatch = first.str.trim().match(/^(\d+)\s*x\s+(.+)$/i);
+      if (itemMatch && spans.length >= 6) {
+        det.has_p1_tax_table = true;
+        first.role = "p1_item_particulars";
+        const numSpans = spans.slice(1);
+        tagP1NineColNumericSpans(numSpans, "p1_item");
+
+        const qty = toNum(itemMatch[1], 1);
+        const grossSp = numSpans.find(s => s.role === "p1_item_gross");
+        const discSp = numSpans.find(s => s.role === "p1_item_disc");
+        const cgstRateSp = numSpans.find(s => s.role === "p1_cgst_rate");
+        const grossVal = grossSp ? toNum(grossSp.str, 100) : 100;
+        const discVal = discSp ? toNum(discSp.str, 0) : 0;
+        if (cgstRateSp) {
+          const rVal = toNum(cgstRateSp.str.replace("%", ""), 2.5);
+          det.cgst_rate = rVal;
+          det.sgst_rate = rVal;
+        }
+        det.discount = discVal;
+        det.items.push({
+          name: itemMatch[2].trim(),
+          qty,
+          rate: round2(grossVal / qty)
+        });
+      } else if (/^Item\(s\)\s*Total$/i.test(first.str.trim()) && spans.length >= 5) {
+        tagP1NineColNumericSpans(spans.slice(1), "p1_items_tot");
+      } else if (/^Restaurant Delivery Charge$/i.test(first.str.trim())) {
+        // Numbers sit on this row or 1 row below (vertically centered in 3-line label cell)
+        for (let k = rIdx; k <= Math.min(rows.length - 1, rIdx + 2); k++) {
+          const numSpans = rows[k].spans.filter(s => s.x > 200);
+          if (numSpans.length >= 5) {
+            tagP1NineColNumericSpans(numSpans, "p1_deliv");
+            const gSp = numSpans.find(s => s.role === "p1_deliv_gross");
+            if (gSp) det.delivery_charge = toNum(gSp.str, 0);
+            break;
+          }
+        }
+      } else if (/^Restaurant Packaging Charge$/i.test(first.str.trim())) {
+        for (let k = rIdx; k <= Math.min(rows.length - 1, rIdx + 2); k++) {
+          const numSpans = rows[k].spans.filter(s => s.x > 200);
+          if (numSpans.length >= 5) {
+            tagP1NineColNumericSpans(numSpans, "p1_pkg");
+            const gSp = numSpans.find(s => s.role === "p1_pkg_gross");
+            if (gSp) det.packaging_charge = toNum(gSp.str, 0);
+            break;
+          }
+        }
+      } else if (/^Total Value$/i.test(first.str.trim()) && spans.length >= 4) {
+        tagP1NineColNumericSpans(spans.slice(1), "p1_grand");
+        const totSp = spans.find(s => s.role === "p1_grand_total");
+        if (totSp) det.grand_total = totSp.str.trim();
+      } else if (/^Grand Total$/i.test(first.str.trim()) && spans.length >= 2) {
+        const valSp = spans[spans.length - 1];
+        valSp.role = "generic_grand_total";
+        valSp.align = "right";
+        det.grand_total = valSp.str.trim();
+      }
+
+      // 5. Page 2 Platform Fee Table
+      if (spans.length >= 5 && spans.some(s => /^Platform fee$/i.test(s.str.trim()))) {
+        const numSpans = spans.filter(s => s.x > 300);
+        if (numSpans.length >= 4) {
+          numSpans[0].role = "p2_pf_taxable"; numSpans[0].align = "center";
+          numSpans[1].role = "p2_pf_cgst";    numSpans[1].align = "center";
+          numSpans[2].role = "p2_pf_sgst";    numSpans[2].align = "center";
+          numSpans[3].role = "p2_pf_total";   numSpans[3].align = "center";
+          det.platform_fee = toNum(numSpans[0].str, 14.99);
+        }
+        const totRow = rows[rIdx + 1];
+        if (totRow && /^Total$/i.test(totRow.spans[0]?.str.trim())) {
+          const tNums = totRow.spans.filter(s => s.x > 300);
+          if (tNums.length >= 4) {
+            tNums[0].role = "p2_pf_taxable"; tNums[0].align = "center";
+            tNums[1].role = "p2_pf_cgst";    tNums[1].align = "center";
+            tNums[2].role = "p2_pf_sgst";    tNums[2].align = "center";
+            tNums[3].role = "p2_pf_total";   tNums[3].align = "center";
+          }
+        }
+      }
+    }
   }
 
-  for (let i = 0; i < lines.length; i++) {
-    if (/^bill\s*to\s*:?$/i.test(lines[i].trim()) && !det.customer_name && lines[i + 1]) {
-      det.customer_name = lines[i + 1].trim();
-      if (!det.customer_address && lines[i + 2]) det.customer_address = lines[i + 2].trim();
-    }
-    const itemMatch = lines[i].trim().match(/^(\d+)\s*x\s+(.+)$/i);
-    if (itemMatch) {
-      if (!det.first_item_particulars) det.first_item_particulars = lines[i].trim();
-      det.items.push({ qty: Number(itemMatch[1]), name: itemMatch[2].trim(), rate: 100 });
-    }
+  if (!det.items.length) {
+    det.items = [{ name: "Sample Item", qty: 1, rate: 100 }];
   }
-  if (!det.items.length) det.items = [{ name: "Sample Item", qty: 1, rate: 100 }];
   return det;
 }
 
@@ -980,7 +1540,6 @@ async function ingestPdfFileInBrowser(file, slugId, displayName) {
   const RENDER_SCALE = 2.0;
 
   const pagesOut = [];
-  const allLines = [];
 
   for (let pno = 1; pno <= pdf.numPages; pno++) {
     const page = await pdf.getPage(pno);
@@ -995,32 +1554,26 @@ async function ingestPdfFileInBrowser(file, slugId, displayName) {
 
     const textContent = await page.getTextContent();
     const itemsOut = [];
+    let spanIdx = 0;
 
     for (const item of textContent.items) {
       if (!item.str || !item.str.trim()) continue;
-      allLines.push(item.str.trim());
+      spanIdx++;
       const tx = window.pdfjsLib.Util.transform(vp1.transform, item.transform);
       const fontPx = Math.max(8, Math.round(Math.hypot(tx[2], tx[3]) * 10) / 10);
       const x = Math.round(tx[4] * 10) / 10;
       const y = Math.round((tx[5] - fontPx * 0.88) * 10) / 10;
-      const w = Math.max(12, Math.round(item.width * PT_TO_PX * 10) / 10);
+      const w = Math.max(8, Math.round(item.width * PT_TO_PX * 10) / 10);
       const h = Math.round(fontPx * 1.18 * 10) / 10;
-
-      // Sample top-left pixel background so dynamic overlay blends seamlessly
-      const sx = Math.max(0, Math.min(canvas.width - 1, Math.floor(x * RENDER_SCALE)));
-      const sy = Math.max(0, Math.min(canvas.height - 1, Math.floor(Math.max(0, y - 2) * RENDER_SCALE)));
-      const pxData = cctx.getImageData(sx, sy, 1, 1).data;
-      const bgHex =
-        "#" +
-        [pxData[0], pxData[1], pxData[2]]
-          .map(v => v.toString(16).padStart(2, "0"))
-          .join("");
+      const bgHex = sampleCleanBackgroundHex(cctx, canvas.width, canvas.height, x, y, w, h, RENDER_SCALE);
 
       itemsOut.push({
+        id: `p${pno}_s${spanIdx}`,
         str: item.str,
         x,
         y,
         w,
+        right: Math.round((x + w) * 10) / 10,
         h,
         font_px: fontPx,
         bold: /bold/i.test(item.fontName || ""),
@@ -1034,25 +1587,42 @@ async function ingestPdfFileInBrowser(file, slugId, displayName) {
       height_pt: Math.round((vp1.height / PT_TO_PX) * 100) / 100,
       width_px: Math.round(vp1.width * 100) / 100,
       height_px: Math.round(vp1.height * 100) / 100,
-      bg_data_url: canvas.toDataURL("image/jpeg", 0.9),
+      bg_data_url: canvas.toDataURL("image/jpeg", 0.92),
       items: itemsOut
     });
   }
 
-  const detected = detectMetadataFromLines(allLines);
+  const detected = analyzeAndTagPages(pagesOut);
   const sampleOrder = {
     order_number: detected.order_number || "ORD-1001",
     invoice_number: detected.invoice_number || "INV-1001",
+    ...(detected.platform_invoice_number ? { platform_invoice_number: detected.platform_invoice_number } : {}),
     date: detected.date || new Date().toISOString().slice(0, 10),
     customer: {
       name: detected.customer_name || "Customer Name",
       address: detected.customer_address || "",
-      place_of_supply: detected.place_of_supply || ""
+      ...(detected.customer_gstin ? { gstin: detected.customer_gstin } : {}),
+      ...(detected.place_of_supply ? { place_of_supply: detected.place_of_supply } : {})
     },
+    ...(detected.company_name || detected.legal_entity_name ? {
+      company: {
+        ...(detected.legal_entity_name ? { legal_entity_name: detected.legal_entity_name } : {}),
+        ...(detected.company_name ? { name: detected.company_name } : {}),
+        ...(detected.company_address ? { address: detected.company_address } : {}),
+        ...(detected.company_gstin ? { gstin: detected.company_gstin } : {}),
+        ...(detected.company_fssai ? { fssai: detected.company_fssai } : {})
+      }
+    } : {}),
     items: detected.items,
-    discount: 0,
-    tax_mode: "cgst_sgst",
-    tax_rate: 5,
+    discount: detected.discount || 0,
+    ...(detected.has_p1_tax_table ? {
+      delivery_charge: detected.delivery_charge || 0,
+      packaging_charge: detected.packaging_charge || 0,
+      platform_fee: detected.platform_fee || 14.99
+    } : {
+      tax_mode: "cgst_sgst",
+      tax_rate: 5
+    }),
     replacements: {}
   };
 
@@ -1060,8 +1630,9 @@ async function ingestPdfFileInBrowser(file, slugId, displayName) {
     id: slugId,
     name: displayName,
     builtin: false,
+    render_scale: RENDER_SCALE,
     page_size: `${pagesOut[0]?.width_pt || 595}pt x ${pagesOut[0]?.height_pt || 842}pt (${pagesOut.length}p)`,
-    description: `Browser-ingested ${pagesOut.length}-page PDF template (${file.name}). Edit JSON fields or add "replacements": {"Old text": "New text"} to override any span.`,
+    description: `Browser-ingested ${pagesOut.length}-page PDF template (${file.name}). Edit JSON fields or click any text directly in the preview to edit inline.`,
     detected,
     defaults: {},
     sample_order: sampleOrder,
@@ -1074,9 +1645,21 @@ async function ingestPdfFileInBrowser(file, slugId, displayName) {
 let allPacks = [];
 let activePack = null;
 let lastRenderedHtml = "";
+let currentOrderNumber = "1001";
+let renderSeq = 0;
+
+function hydratePack(pack) {
+  if (!pack.builtin && pack.base_builtin_id) {
+    const base = BUILTIN_PACKS.find(b => b.id === pack.base_builtin_id);
+    if (base) {
+      return { ...pack, render: base.render.bind(base) };
+    }
+  }
+  return pack;
+}
 
 function getAllPacks() {
-  return [...BUILTIN_PACKS, ...loadCustomPacks()];
+  return [...BUILTIN_PACKS, ...loadCustomPacks().map(hydratePack)];
 }
 
 function refreshTemplateDropdown(selectId = null) {
@@ -1115,19 +1698,29 @@ function resetSampleJson() {
   renderFromEditor();
 }
 
-function renderFromEditor() {
+async function renderFromEditor() {
+  const seq = ++renderSeq;
   const editor = document.getElementById("jsonEditor");
   const status = document.getElementById("jsonStatus");
   try {
     const parsed = JSON.parse(editor.value);
     const ctx = computeInvoiceContext(parsed, activePack.defaults || {});
-    lastRenderedHtml = activePack.builtin
-      ? activePack.render(ctx)
-      : renderIngestedPack(activePack, ctx);
+    currentOrderNumber = String(ctx.order_number || ctx.invoice_number || "bill")
+      .replace(/[^A-Za-z0-9\-_]/g, "_");
+
+    let displayTotal = ctx.totals.grand_total_fmt;
+    if (activePack.render) {
+      lastRenderedHtml = activePack.render(ctx);
+    } else {
+      const res = await renderIngestedPackAsync(activePack, parsed, ctx);
+      if (seq !== renderSeq) return;
+      lastRenderedHtml = res.html;
+      displayTotal = res.displayTotal;
+    }
 
     document.getElementById("previewFrame").srcdoc = lastRenderedHtml;
     status.className = "status-bar ok";
-    status.textContent = `Valid JSON — Grand Total: ${ctx.currency}${ctx.totals.grand_total_fmt} (${ctx.line_items.length} item(s))`;
+    status.textContent = `Valid JSON — Grand Total: ${ctx.currency}${displayTotal} (${ctx.line_items.length} item(s))`;
   } catch (err) {
     status.className = "status-bar err";
     status.textContent = `JSON Error: ${err.message}`;
@@ -1152,7 +1745,175 @@ function downloadBlob(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function downloadDirectPdf() {
+  const status = document.getElementById("jsonStatus");
+  const btn = document.getElementById("btnDownloadPdf");
+  const frame = document.getElementById("previewFrame");
+  const doc = frame?.contentDocument;
+
+  if (!doc || !doc.body) {
+    status.className = "status-bar err";
+    status.textContent = "Preview is still loading; please try again in a moment.";
+    return;
+  }
+
+  // Commit any active inline edit inside the iframe before capturing
+  if (doc.activeElement && typeof doc.activeElement.blur === "function") {
+    doc.activeElement.blur();
+    await new Promise(r => setTimeout(r, 120));
+  }
+
+  if (!window.html2canvas || !window.jspdf?.jsPDF) {
+    printCleanInvoice();
+    return;
+  }
+
+  const origBtnText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Generating PDF...";
+  status.className = "status-bar ok";
+  status.textContent = "Rendering high-resolution PDF...";
+
+  try {
+    // Wait for all images inside preview iframe to decode
+    const imgs = Array.from(doc.images || []);
+    await Promise.all(imgs.map(i => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));
+
+    const pdfPages = Array.from(doc.querySelectorAll(".pdf-page"));
+    const JsPDF = window.jspdf.jsPDF;
+
+    if (pdfPages.length > 0) {
+      const firstW = Number(pdfPages[0].getAttribute("data-pt-w")) || 612;
+      const firstH = Number(pdfPages[0].getAttribute("data-pt-h")) || 792;
+      const pdf = new JsPDF({
+        orientation: firstW > firstH ? "landscape" : "portrait",
+        unit: "pt",
+        format: [firstW, firstH],
+        compress: true
+      });
+
+      for (let i = 0; i < pdfPages.length; i++) {
+        const pgEl = pdfPages[i];
+        const ptW = Number(pgEl.getAttribute("data-pt-w")) || firstW;
+        const ptH = Number(pgEl.getAttribute("data-pt-h")) || firstH;
+        if (i > 0) {
+          pdf.addPage([ptW, ptH], ptW > ptH ? "landscape" : "portrait");
+        }
+        const canvas = await window.html2canvas(pgEl, {
+          scale: 2.5,
+          useCORS: true,
+          backgroundColor: "#ffffff",
+          logging: false
+        });
+        const imgData = canvas.toDataURL("image/jpeg", 0.95);
+        pdf.addImage(imgData, "JPEG", 0, 0, ptW, ptH);
+      }
+
+      const fname = `Invoice_${currentOrderNumber}.pdf`;
+      pdf.save(fname);
+      status.className = "status-bar ok";
+      status.textContent = `Downloaded ${fname} (${pdfPages.length} page(s)).`;
+    } else {
+      const target = doc.querySelector(".sheet, .wrap, .rcpt") || doc.body;
+      const isReceipt = Boolean(doc.querySelector(".rcpt"));
+      const canvas = await window.html2canvas(target, {
+        scale: 2.5,
+        useCORS: true,
+        backgroundColor: "#ffffff",
+        logging: false
+      });
+      const imgData = canvas.toDataURL("image/jpeg", 0.95);
+
+      if (isReceipt) {
+        const ptW = 226.77; // 80mm
+        const ptH = (canvas.height / canvas.width) * ptW;
+        const pdf = new JsPDF({ orientation: "portrait", unit: "pt", format: [ptW, ptH], compress: true });
+        pdf.addImage(imgData, "JPEG", 0, 0, ptW, ptH);
+        const fname = `Invoice_${currentOrderNumber}.pdf`;
+        pdf.save(fname);
+        status.textContent = `Downloaded ${fname}.`;
+      } else {
+        const pdf = new JsPDF({ orientation: "portrait", unit: "pt", format: "a4", compress: true });
+        const pageW = pdf.internal.pageSize.getWidth();
+        const pageH = pdf.internal.pageSize.getHeight();
+        const margin = 28;
+        const availW = pageW - margin * 2;
+        const renderedH = (canvas.height / canvas.width) * availW;
+        pdf.addImage(imgData, "JPEG", margin, margin, availW, Math.min(renderedH, pageH - margin * 2));
+        const fname = `Invoice_${currentOrderNumber}.pdf`;
+        pdf.save(fname);
+        status.textContent = `Downloaded ${fname}.`;
+      }
+    }
+  } catch (err) {
+    status.className = "status-bar err";
+    status.textContent = `PDF export error: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origBtnText;
+  }
+}
+
+function getLivePreviewHtml() {
+  const doc = document.getElementById("previewFrame")?.contentDocument;
+  if (doc && doc.documentElement) {
+    return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
+  }
+  return lastRenderedHtml;
+}
+
+async function printCleanInvoice() {
+  const frame = document.getElementById("previewFrame");
+  const doc = frame?.contentDocument;
+  if (doc?.activeElement && typeof doc.activeElement.blur === "function") {
+    doc.activeElement.blur();
+    await new Promise(r => setTimeout(r, 120));
+  }
+
+  const htmlToPrint = getLivePreviewHtml();
+
+  // Open standalone print window so images decode cleanly and parent UI never interferes
+  const printWin = window.open("", "_blank");
+  if (printWin && printWin.document) {
+    printWin.document.open();
+    printWin.document.write(htmlToPrint);
+    printWin.document.close();
+    const imgs = Array.from(printWin.document.images || []);
+    await Promise.all(imgs.map(i => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));
+    setTimeout(() => {
+      printWin.focus();
+      printWin.print();
+    }, 150);
+    return;
+  }
+
+  // Fallback if popup blocked
+  if (frame && frame.contentWindow) {
+    const imgs = Array.from(doc?.images || []);
+    await Promise.all(imgs.map(i => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+  }
+}
+
 /* ----------------------------- Event Listeners ----------------------------- */
+
+window.addEventListener("message", (ev) => {
+  const msg = ev.data;
+  if (!msg || msg.type !== "INLINE_SPAN_EDIT") return;
+  const editor = document.getElementById("jsonEditor");
+  try {
+    const parsed = JSON.parse(editor.value);
+    if (!parsed.replacements || typeof parsed.replacements !== "object") {
+      parsed.replacements = {};
+    }
+    parsed.replacements[msg.spanId || msg.orig] = msg.value;
+    editor.value = JSON.stringify(parsed, null, 2);
+    renderFromEditor();
+  } catch {
+    // Ignore if JSON editor currently has syntax error
+  }
+});
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnTabGenerate").addEventListener("click", () => switchTab("generate"));
@@ -1186,24 +1947,39 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("btnDownloadHtml").addEventListener("click", () => {
-    if (!lastRenderedHtml) return;
-    downloadBlob(`Invoice_${Date.now()}.html`, lastRenderedHtml, "text/html;charset=utf-8");
+    const htmlStr = getLivePreviewHtml();
+    if (!htmlStr) return;
+    downloadBlob(`Invoice_${currentOrderNumber}.html`, htmlStr, "text/html;charset=utf-8");
   });
 
-  document.getElementById("btnPrintPdf").addEventListener("click", () => {
-    const frame = document.getElementById("previewFrame");
-    if (frame && frame.contentWindow) {
-      frame.contentWindow.focus();
-      frame.contentWindow.print();
-    }
-  });
+  document.getElementById("btnDownloadPdf").addEventListener("click", downloadDirectPdf);
+  document.getElementById("btnPrintPdf").addEventListener("click", printCleanInvoice);
 
   document.getElementById("btnExportPack").addEventListener("click", () => {
     if (!activePack) return;
+    let currentJson = activePack.sample_order;
+    try {
+      currentJson = JSON.parse(document.getElementById("jsonEditor").value);
+    } catch {
+      // keep sample_order fallback
+    }
     const exportData = activePack.builtin
-      ? { ...activePack, render: undefined, note: "Built-in pack metadata" }
-      : activePack;
-    downloadBlob(`${activePack.id}.pack.json`, JSON.stringify(exportData, null, 2), "application/json");
+      ? {
+          id: `${activePack.id}_custom`,
+          name: `${activePack.name} (Custom)`,
+          builtin: false,
+          base_builtin_id: activePack.id,
+          page_size: activePack.page_size,
+          description: `Customized preset based on ${activePack.name}`,
+          defaults: activePack.defaults,
+          sample_order: currentJson
+        }
+      : {
+          ...activePack,
+          render: undefined,
+          sample_order: currentJson
+        };
+    downloadBlob(`${exportData.id}.pack.json`, JSON.stringify(exportData, null, 2), "application/json");
   });
 
   document.getElementById("btnDeletePack").addEventListener("click", () => {
@@ -1217,8 +1993,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const f = e.target.files[0];
     if (!f) return;
     const slug = f.name.replace(/\.pdf$/i, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
-    if (!document.getElementById("ingestId").value) document.getElementById("ingestId").value = slug || "custom_pdf";
-    if (!document.getElementById("ingestName").value) document.getElementById("ingestName").value = `Custom (${f.name})`;
+    document.getElementById("ingestId").value = slug || "custom_pdf";
+    document.getElementById("ingestName").value = `Custom (${f.name})`;
   });
 
   document.getElementById("btnRunIngest").addEventListener("click", async () => {
@@ -1235,7 +2011,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const name = document.getElementById("ingestName").value.trim() || `Custom (${file.name})`;
 
     status.className = "status-bar ok";
-    status.textContent = "Extracting PDF pages & text coordinates locally in your browser...";
+    status.textContent = "Extracting PDF pages, tables & coordinates locally in your browser...";
 
     try {
       const pack = await ingestPdfFileInBrowser(file, slug, name);
@@ -1246,7 +2022,7 @@ document.addEventListener("DOMContentLoaded", () => {
       status.className = "status-bar ok";
       status.textContent = `Saved template '${pack.id}' in browser localStorage! Switching to JSON generator...`;
       refreshTemplateDropdown(pack.id);
-      setTimeout(() => switchTab("generate"), 500);
+      setTimeout(() => switchTab("generate"), 350);
     } catch (err) {
       status.className = "status-bar err";
       status.textContent = `PDF Ingest failed: ${err.message}`;
@@ -1259,7 +2035,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const status = document.getElementById("ingestStatus");
     try {
       const pack = JSON.parse(await file.text());
-      if (!pack.id || !Array.isArray(pack.pages)) {
+      if (!pack.id || (!Array.isArray(pack.pages) && !pack.base_builtin_id)) {
         throw new Error("Invalid .pack.json file.");
       }
       pack.builtin = false;
