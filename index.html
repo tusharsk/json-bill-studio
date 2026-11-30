@@ -4,11 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>JSON Invoice &amp; Bill Studio</title>
-  <link rel="stylesheet" href="./styles.css" />
-  <!-- Client-side PDF parsing (PDF.js) & direct 1-click PDF generation (html2canvas + jsPDF) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" crossorigin="anonymous"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="./styles.css?v=2" />
+  <script defer src="./vendor/html2canvas-1.4.1.min.js"></script>
+  <script defer src="./vendor/jspdf-4.2.1.umd.min.js"></script>
+  <script defer src="./app.js?v=2"></script>
 </head>
 <body>
   <header>
@@ -52,17 +51,18 @@
             </div>
           </div>
           <textarea id="jsonEditor" spellcheck="false" aria-label="Invoice JSON Data"></textarea>
-          <div id="jsonStatus" class="status-bar ok">Valid JSON &mdash; Live preview synced.</div>
+          <div id="jsonStatus" class="status-bar" role="status">Preparing preview&hellip;</div>
         </div>
 
         <div class="legal-note">
-          <strong>Authorized Use Only:</strong> All JSON data and ingested PDF templates stay locally in your browser (`localStorage`). Use this tool strictly to generate legitimate invoices/receipts for your own business, freelance work, or entities you are authorized to bill for.
+          <strong>Authorized use only:</strong> Use templates you own or are authorized to use. Invoice data stays in your browser. Imported layouts are fixed, so review the preview before exporting.
         </div>
       </div>
 
+      <div id="exportStatus" class="status-bar hidden" role="status"></div>
       <div class="pane-footer">
-        <button class="btn btn-secondary" id="btnDownloadHtml" type="button">HTML</button>
-        <button class="btn btn-secondary" id="btnPrintPdf" type="button">Print</button>
+        <button class="btn btn-secondary" id="btnDownloadHtml" type="button">Download HTML</button>
+        <button class="btn btn-secondary" id="btnPrintPdf" type="button">Print / Save as PDF</button>
         <button class="btn btn-primary" id="btnDownloadPdf" type="button">Download PDF</button>
       </div>
     </section>
@@ -119,11 +119,10 @@
         <span>Tip: Edit JSON on the left <strong>or click any text in an ingested PDF preview</strong> to edit inline</span>
       </div>
       <div class="preview-scroll">
-        <iframe id="previewFrame" title="Rendered Invoice Preview"></iframe>
+        <iframe id="previewFrame" title="Rendered Invoice Preview" sandbox="allow-same-origin"></iframe>
       </div>
     </section>
   </main>
 
-  <script src="./app.js"></script>
 </body>
 </html>

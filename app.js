@@ -4,9 +4,32 @@
 
 const STORAGE_KEY_PACKS = "json_bill_studio_custom_packs_v1";
 
-if (window.pdfjsLib) {
-  window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+const PDFJS_ROOT = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+let pdfJsLoading;
+
+function loadPdfJs() {
+  if (!pdfJsLoading) {
+    pdfJsLoading = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = `${PDFJS_ROOT}pdf.min.js`;
+      script.crossOrigin = "anonymous";
+      script.onload = () => {
+        const lib = window.pdfjsLib;
+        if (!lib) {
+          reject(new Error("PDF reader did not initialize. Reload and try again."));
+          return;
+        }
+        lib.GlobalWorkerOptions.workerSrc = `${PDFJS_ROOT}pdf.worker.min.js`;
+        resolve(lib);
+      };
+      script.onerror = () => reject(new Error("Could not load the PDF reader. Check your connection or import a saved template pack."));
+      document.head.appendChild(script);
+    }).catch(error => {
+      pdfJsLoading = undefined;
+      throw error;
+    });
+  }
+  return pdfJsLoading;
 }
 
 /* ------------------------ Math & Formatting Helpers ------------------------ */
@@ -427,7 +450,7 @@ const BUILTIN_PACKS = [
         tax_id: "06AABCA0000A1Z5"
       },
       customer: {
-        name: "Tushar Kumar",
+        name: "Example Customer",
         address: "Sector 57, Gurugram, Haryana - 122011",
         phone: "+91 90000 00000",
         gstin: "UNREGISTERED",
@@ -604,7 +627,7 @@ const BUILTIN_PACKS = [
     description: "Minimalist consulting & software service invoice with bank/UPI payment block and international/INR currency support.",
     defaults: {
       company: {
-        name: "TUSHAR STUDIO CONSULTING",
+        name: "EXAMPLE STUDIO CONSULTING",
         address: "Gurugram, Haryana, India",
         email: "hello@consultant.example",
         tax_id_label: "PAN / GSTIN",
@@ -622,7 +645,7 @@ const BUILTIN_PACKS = [
       },
       bank_details: {
         bank_name: "HDFC Bank",
-        account_name: "Tushar Studio Consulting",
+        account_name: "Example Studio Consulting",
         account_number: "00001234567890",
         ifsc_or_swift: "HDFC0000001",
         upi_id: "consulting@upi"
@@ -1197,18 +1220,17 @@ async function renderIngestedPackAsync(pack, orderData, ctx) {
         : "white-space:pre;line-height:1.12;";
       // Unchanged spans are transparent interactive click-to-edit hotspots; changed spans render crisp text
       const colorCss = changed ? "color:#000000;" : "color:transparent;";
-      return `<div class="pdf-span ${changed ? "is-edited" : "is-hotspot"}" contenteditable="true" spellcheck="false" data-span-id="${escapeHtml(it.id)}" data-orig="${escapeHtml(it.str)}" title="Click to edit inline" style="position:absolute;${posCss}${wrapCss}min-width:${Math.max(10, it.w)}px;min-height:${it.h}px;font-size:${it.font_px}px;font-weight:${it.bold ? 700 : 400};${colorCss}">${escapeHtml(updated)}</div>`;
+      return `<div class="pdf-span" data-span-id="${escapeHtml(it.id)}" style="position:absolute;${posCss}${wrapCss}min-width:${Math.max(10, it.w)}px;min-height:${it.h}px;font-size:${it.font_px}px;font-weight:${it.bold ? 700 : 400};${colorCss}">${escapeHtml(updated)}</div>`;
     }).join("\n");
 
     renderedPages.push(`
       <div class="pdf-page" data-pt-w="${pg.width_pt}" data-pt-h="${pg.height_pt}" style="width:${pg.width_px}px;height:${pg.height_px - 0.5}px;">
-        <img src="${bgUrl}" style="width:100%;height:100%;display:block;" alt="" />
+        <img src="${escapeHtml(bgUrl)}" style="width:100%;height:100%;display:block;" alt="" />
         ${spansHtml}
       </div>`);
   }
 
-  return {
-    html: `<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -1219,9 +1241,9 @@ async function renderIngestedPackAsync(pack, orderData, ctx) {
     html, body { width: ${first.width_px}px; background: #fff; font-family: Arial, "Liberation Sans", Helvetica, sans-serif; }
     .pdf-page { position: relative; overflow: hidden; background: #fff; }
     .pdf-page + .pdf-page { break-before: page; page-break-before: always; }
-    .pdf-span { outline: none; cursor: text; border-radius: 2px; }
-    .pdf-span:hover { outline: 1px dashed rgba(37, 99, 235, 0.55); }
-    .pdf-span:focus { color: #000000 !important; background: #ffffff !important; outline: 1.5px solid #2563eb; z-index: 20; padding: 0 2px; }
+    .pdf-span[contenteditable] { outline: none; cursor: text; border-radius: 2px; }
+    .pdf-span[contenteditable]:hover { outline: 1px dashed rgba(37, 99, 235, 0.55); }
+    .pdf-span[contenteditable]:focus { color: #000000 !important; background: #ffffff !important; outline: 1.5px solid #2563eb; z-index: 20; padding: 0 2px; }
     @media print {
       .pdf-span:hover, .pdf-span:focus { outline: none !important; }
     }
@@ -1229,25 +1251,8 @@ async function renderIngestedPackAsync(pack, orderData, ctx) {
 </head>
 <body>
 ${renderedPages.join("\n")}
-<script>
-  document.querySelectorAll('.pdf-span').forEach(el => {
-    el.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); el.blur(); }
-    });
-    el.addEventListener('blur', () => {
-      const spanId = el.getAttribute('data-span-id');
-      const orig = el.getAttribute('data-orig');
-      const val = el.innerText.replace(/\\r?\\n$/, '');
-      if (val !== orig || el.classList.contains('is-edited')) {
-        window.parent.postMessage({ type: 'INLINE_SPAN_EDIT', spanId, orig, value: val }, '*');
-      }
-    });
-  });
-</script>
 </body>
-</html>`,
-    displayTotal: detected.has_p1_tax_table ? pdfMath.grand_total : ctx.totals.grand_total_fmt
-  };
+</html>`;
 }
 
 /* --------------------- Browser PDF.js Ingestion Pipeline ------------------- */
@@ -1531,11 +1536,9 @@ function analyzeAndTagPages(pagesOut) {
 }
 
 async function ingestPdfFileInBrowser(file, slugId, displayName) {
-  if (!window.pdfjsLib) {
-    throw new Error("PDF.js library failed to load. Check your internet connection.");
-  }
+  const pdfjs = await loadPdfJs();
   const buf = await file.arrayBuffer();
-  const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+  const pdf = await pdfjs.getDocument({ data: buf, isEvalSupported: false }).promise;
   const PT_TO_PX = 96 / 72;
   const RENDER_SCALE = 2.0;
 
@@ -1559,7 +1562,7 @@ async function ingestPdfFileInBrowser(file, slugId, displayName) {
     for (const item of textContent.items) {
       if (!item.str || !item.str.trim()) continue;
       spanIdx++;
-      const tx = window.pdfjsLib.Util.transform(vp1.transform, item.transform);
+      const tx = pdfjs.Util.transform(vp1.transform, item.transform);
       const fontPx = Math.max(8, Math.round(Math.hypot(tx[2], tx[3]) * 10) / 10);
       const x = Math.round(tx[4] * 10) / 10;
       const y = Math.round((tx[5] - fontPx * 0.88) * 10) / 10;
@@ -1644,26 +1647,78 @@ async function ingestPdfFileInBrowser(file, slugId, displayName) {
 
 let allPacks = [];
 let activePack = null;
-let lastRenderedHtml = "";
-let currentOrderNumber = "1001";
 let renderSeq = 0;
+let exporting = false;
 
-function hydratePack(pack) {
-  if (!pack.builtin && pack.base_builtin_id) {
-    const base = BUILTIN_PACKS.find(b => b.id === pack.base_builtin_id);
-    if (base) {
-      return { ...pack, render: base.render.bind(base) };
-    }
-  }
-  return pack;
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function getAllPacks() {
-  return [...BUILTIN_PACKS, ...loadCustomPacks().map(hydratePack)];
+function normalizeCustomPack(pack) {
+  if (!isRecord(pack) || typeof pack.id !== "string" ||
+      !/^[a-z0-9_][a-z0-9_-]*$/.test(pack.id) || !isRecord(pack.sample_order)) {
+    throw new Error("Invalid template pack. Choose an exported .pack.json file.");
+  }
+
+  // The first studio release exported built-ins without a base_builtin_id.
+  const baseId = pack.base_builtin_id || (pack.builtin === true ? pack.id : null);
+  if (baseId) {
+    const base = BUILTIN_PACKS.find(b => b.id === baseId);
+    if (!base) throw new Error("This template pack refers to an unavailable built-in layout.");
+    return {
+      ...pack, id: pack.id === base.id ? `${base.id}_custom` : pack.id,
+      builtin: false, base_builtin_id: base.id
+    };
+  }
+
+  if (!Array.isArray(pack.pages) || !pack.pages.length) {
+    throw new Error("The template pack has no PDF pages.");
+  }
+  let legacy = false;
+  const pages = pack.pages.map((pg, pageIndex) => {
+    if (!isRecord(pg) || ![pg.width_px, pg.height_px, pg.width_pt, pg.height_pt]
+      .every(n => Number.isFinite(n) && n > 0) ||
+      typeof pg.bg_data_url !== "string" ||
+      !/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]/i.test(pg.bg_data_url) ||
+      !Array.isArray(pg.items)) {
+      throw new Error(`Invalid page ${pageIndex + 1} in this template pack.`);
+    }
+    const items = pg.items.map((it, i) => {
+      if (!isRecord(it) || typeof it.str !== "string" ||
+          ![it.x, it.y, it.w, it.h, it.font_px].every(Number.isFinite)) {
+        throw new Error(`Invalid text span on template page ${pageIndex + 1}.`);
+      }
+      if (!it.id) legacy = true;
+      return {
+        ...it, id: it.id || `p${pageIndex + 1}_s${i + 1}`,
+        right: Number.isFinite(it.right) ? it.right : it.x + it.w,
+        wrap_w: Number.isFinite(it.wrap_w) ? it.wrap_w : undefined
+      };
+    });
+    return { ...pg, items };
+  });
+  const detected = isRecord(pack.detected) ? { ...pack.detected } : {};
+  const sample = { ...pack.sample_order };
+  if (legacy) {
+    const tagged = analyzeAndTagPages(pages);
+    for (const [key, value] of Object.entries(tagged)) {
+      if (value !== "" && !(Array.isArray(value) && key === "items")) detected[key] = value;
+    }
+    const customer = { ...sample.customer };
+    if (!pack.detected?.customer_name && customer.name === "Customer Name" && tagged.customer_name) {
+      customer.name = tagged.customer_name;
+    }
+    if (!customer.address && tagged.customer_address) customer.address = tagged.customer_address;
+    sample.customer = customer;
+  }
+  return {
+    ...pack, builtin: false, pages, detected, sample_order: sample,
+    render_scale: Number.isFinite(pack.render_scale) && pack.render_scale > 0 ? pack.render_scale : 2
+  };
 }
 
 function refreshTemplateDropdown(selectId = null) {
-  allPacks = getAllPacks();
+  allPacks = [...BUILTIN_PACKS, ...loadCustomPacks()];
   const sel = document.getElementById("templateSelect");
   sel.innerHTML = "";
   for (const p of allPacks) {
@@ -1680,8 +1735,16 @@ function refreshTemplateDropdown(selectId = null) {
 
 function onSelectTemplate() {
   const id = document.getElementById("templateSelect").value;
-  activePack = allPacks.find(p => p.id === id) || allPacks[0];
-  if (!activePack) return;
+  const selected = allPacks.find(p => p.id === id) || allPacks[0];
+  try {
+    activePack = BUILTIN_PACKS.includes(selected) ? selected : normalizeCustomPack(selected);
+  } catch (error) {
+    renderSeq++;
+    activePack = null;
+    document.getElementById("previewFrame").srcdoc = "";
+    setStatus(document.getElementById("jsonStatus"), error.message, true);
+    return;
+  }
 
   document.getElementById("templateDesc").textContent = activePack.description || "";
   document.getElementById("previewMeta").textContent =
@@ -1698,32 +1761,53 @@ function resetSampleJson() {
   renderFromEditor();
 }
 
+function setStatus(status, message, error = false) {
+  status.className = `status-bar ${error ? "err" : "ok"}`;
+  status.textContent = message;
+}
+
+function readEditorOrder() {
+  let order;
+  try {
+    order = JSON.parse(document.getElementById("jsonEditor").value);
+  } catch (error) {
+    throw new Error(`Invalid JSON: ${error.message}`);
+  }
+  if (!isRecord(order)) throw new Error("Invoice data must be a JSON object.");
+  if ("sample_order" in order && ("pages" in order || "base_builtin_id" in order || order.builtin)) {
+    throw new Error("Use Import Saved Template Pack for .pack.json files.");
+  }
+  if (order.replacements !== undefined && !isRecord(order.replacements)) {
+    throw new Error("replacements must be a JSON object.");
+  }
+  return order;
+}
+
+async function renderInvoice(pack, order) {
+  if (!pack) throw new Error("Select a valid template first.");
+  const ctx = computeInvoiceContext(order, pack.defaults || {});
+  const layout = pack.base_builtin_id ? BUILTIN_PACKS.find(b => b.id === pack.base_builtin_id) : pack;
+  const html = layout.render ? layout.render(ctx) : await renderIngestedPackAsync(pack, order, ctx);
+  const ref = String(ctx.order_number || ctx.invoice_number || "bill").replace(/[^A-Za-z0-9_-]/g, "_");
+  return {
+    html, filename: `Invoice_${ref}`,
+    previewStatus: layout.render
+      ? `Valid JSON — Grand Total: ${ctx.currency}${ctx.totals.grand_total_fmt} (${ctx.line_items.length} item(s))`
+      : "Valid JSON — Review the fields and totals shown on every page before exporting."
+  };
+}
+
 async function renderFromEditor() {
   const seq = ++renderSeq;
-  const editor = document.getElementById("jsonEditor");
   const status = document.getElementById("jsonStatus");
+  if (!exporting) document.getElementById("exportStatus").classList.add("hidden");
   try {
-    const parsed = JSON.parse(editor.value);
-    const ctx = computeInvoiceContext(parsed, activePack.defaults || {});
-    currentOrderNumber = String(ctx.order_number || ctx.invoice_number || "bill")
-      .replace(/[^A-Za-z0-9\-_]/g, "_");
-
-    let displayTotal = ctx.totals.grand_total_fmt;
-    if (activePack.render) {
-      lastRenderedHtml = activePack.render(ctx);
-    } else {
-      const res = await renderIngestedPackAsync(activePack, parsed, ctx);
-      if (seq !== renderSeq) return;
-      lastRenderedHtml = res.html;
-      displayTotal = res.displayTotal;
-    }
-
-    document.getElementById("previewFrame").srcdoc = lastRenderedHtml;
-    status.className = "status-bar ok";
-    status.textContent = `Valid JSON — Grand Total: ${ctx.currency}${displayTotal} (${ctx.line_items.length} item(s))`;
-  } catch (err) {
-    status.className = "status-bar err";
-    status.textContent = `JSON Error: ${err.message}`;
+    const invoice = await renderInvoice(activePack, readEditorOrder());
+    if (seq !== renderSeq) return;
+    document.getElementById("previewFrame").srcdoc = invoice.html;
+    setStatus(status, invoice.previewStatus);
+  } catch (error) {
+    if (seq === renderSeq) setStatus(status, error.message, true);
   }
 }
 
@@ -1736,190 +1820,178 @@ function switchTab(tab) {
 }
 
 function downloadBlob(filename, content, mime) {
-  const blob = new Blob([content], { type: mime });
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  document.body.appendChild(a);
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function downloadDirectPdf() {
-  const status = document.getElementById("jsonStatus");
-  const btn = document.getElementById("btnDownloadPdf");
-  const frame = document.getElementById("previewFrame");
-  const doc = frame?.contentDocument;
+async function waitForInvoiceAssets(doc) {
+  await Promise.all([...doc.images].map(img => img.decode()));
+  await doc.fonts.ready;
+}
 
-  if (!doc || !doc.body) {
-    status.className = "status-bar err";
-    status.textContent = "Preview is still loading; please try again in a moment.";
-    return;
+async function renderPdfFile(html) {
+  const JsPDF = window.jspdf?.jsPDF;
+  if (!JsPDF || !window.html2canvas) {
+    throw new Error("The PDF renderer could not load. Reload the page or use Print / Save as PDF.");
   }
 
-  // Commit any active inline edit inside the iframe before capturing
-  if (doc.activeElement && typeof doc.activeElement.blur === "function") {
-    doc.activeElement.blur();
-    await new Promise(r => setTimeout(r, 120));
-  }
-
-  if (!window.html2canvas || !window.jspdf?.jsPDF) {
-    printCleanInvoice();
-    return;
-  }
-
-  const origBtnText = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = "Generating PDF...";
-  status.className = "status-bar ok";
-  status.textContent = "Rendering high-resolution PDF...";
-
+  // Capture an isolated document so live preview updates cannot replace it mid-export.
+  const frame = document.createElement("iframe");
+  frame.className = "export-frame";
+  frame.title = "PDF export";
+  frame.setAttribute("aria-hidden", "true");
+  frame.setAttribute("sandbox", "allow-same-origin");
+  frame.tabIndex = -1;
   try {
-    // Wait for all images inside preview iframe to decode
-    const imgs = Array.from(doc.images || []);
-    await Promise.all(imgs.map(i => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));
+    await new Promise(resolve => {
+      frame.addEventListener("load", resolve, { once: true });
+      frame.srcdoc = html;
+      document.body.appendChild(frame);
+    });
+    const doc = frame.contentDocument;
+    await waitForInvoiceAssets(doc);
 
-    const pdfPages = Array.from(doc.querySelectorAll(".pdf-page"));
-    const JsPDF = window.jspdf.jsPDF;
+    const capture = el => window.html2canvas(el, { scale: 2, backgroundColor: "#ffffff", logging: false });
+    const pdfPages = [...doc.querySelectorAll(".pdf-page")];
 
-    if (pdfPages.length > 0) {
-      const firstW = Number(pdfPages[0].getAttribute("data-pt-w")) || 612;
-      const firstH = Number(pdfPages[0].getAttribute("data-pt-h")) || 792;
-      const pdf = new JsPDF({
-        orientation: firstW > firstH ? "landscape" : "portrait",
-        unit: "pt",
-        format: [firstW, firstH],
-        compress: true
-      });
-
-      for (let i = 0; i < pdfPages.length; i++) {
-        const pgEl = pdfPages[i];
-        const ptW = Number(pgEl.getAttribute("data-pt-w")) || firstW;
-        const ptH = Number(pgEl.getAttribute("data-pt-h")) || firstH;
-        if (i > 0) {
-          pdf.addPage([ptW, ptH], ptW > ptH ? "landscape" : "portrait");
+    if (pdfPages.length) {
+      let pdf;
+      for (const pg of pdfPages) {
+        const width = Number(pg.dataset.ptW);
+        const height = Number(pg.dataset.ptH);
+        const orientation = width > height ? "landscape" : "portrait";
+        const format = [width, height];
+        if (pdf) {
+          pdf.addPage(format, orientation);
+        } else {
+          pdf = new JsPDF({ orientation, unit: "pt", format, compress: true });
         }
-        const canvas = await window.html2canvas(pgEl, {
-          scale: 2.5,
-          useCORS: true,
-          backgroundColor: "#ffffff",
-          logging: false
-        });
-        const imgData = canvas.toDataURL("image/jpeg", 0.95);
-        pdf.addImage(imgData, "JPEG", 0, 0, ptW, ptH);
+        const canvas = await capture(pg);
+        pdf.addImage(canvas.toDataURL("image/jpeg", 0.95), "JPEG", 0, 0, width, height);
       }
-
-      const fname = `Invoice_${currentOrderNumber}.pdf`;
-      pdf.save(fname);
-      status.className = "status-bar ok";
-      status.textContent = `Downloaded ${fname} (${pdfPages.length} page(s)).`;
-    } else {
-      const target = doc.querySelector(".sheet, .wrap, .rcpt") || doc.body;
-      const isReceipt = Boolean(doc.querySelector(".rcpt"));
-      const canvas = await window.html2canvas(target, {
-        scale: 2.5,
-        useCORS: true,
-        backgroundColor: "#ffffff",
-        logging: false
-      });
-      const imgData = canvas.toDataURL("image/jpeg", 0.95);
-
-      if (isReceipt) {
-        const ptW = 226.77; // 80mm
-        const ptH = (canvas.height / canvas.width) * ptW;
-        const pdf = new JsPDF({ orientation: "portrait", unit: "pt", format: [ptW, ptH], compress: true });
-        pdf.addImage(imgData, "JPEG", 0, 0, ptW, ptH);
-        const fname = `Invoice_${currentOrderNumber}.pdf`;
-        pdf.save(fname);
-        status.textContent = `Downloaded ${fname}.`;
-      } else {
-        const pdf = new JsPDF({ orientation: "portrait", unit: "pt", format: "a4", compress: true });
-        const pageW = pdf.internal.pageSize.getWidth();
-        const pageH = pdf.internal.pageSize.getHeight();
-        const margin = 28;
-        const availW = pageW - margin * 2;
-        const renderedH = (canvas.height / canvas.width) * availW;
-        pdf.addImage(imgData, "JPEG", margin, margin, availW, Math.min(renderedH, pageH - margin * 2));
-        const fname = `Invoice_${currentOrderNumber}.pdf`;
-        pdf.save(fname);
-        status.textContent = `Downloaded ${fname}.`;
-      }
+      return pdf.output("blob");
     }
-  } catch (err) {
-    status.className = "status-bar err";
-    status.textContent = `PDF export error: ${err.message}`;
+
+    const receipt = doc.querySelector(".rcpt");
+    const canvas = await capture(receipt || doc.querySelector(".sheet, .wrap") || doc.body);
+    const image = canvas.toDataURL("image/jpeg", 0.95);
+    if (receipt) {
+      const width = 226.77; // 80mm
+      const height = canvas.height / canvas.width * width;
+      const pdf = new JsPDF({ orientation: height < width ? "landscape" : "portrait", unit: "pt", format: [width, height] });
+      pdf.addImage(image, "JPEG", 0, 0, width, height);
+      return pdf.output("blob");
+    }
+
+    const pdf = new JsPDF({ unit: "pt", format: "a4", compress: true });
+    const margin = 28;
+    const width = pdf.internal.pageSize.getWidth() - 2 * margin;
+    const height = canvas.height / canvas.width * width;
+    const availableHeight = pdf.internal.pageSize.getHeight() - 2 * margin;
+    if (height > availableHeight) {
+      throw new Error("This invoice spans multiple pages. Use Print / Save as PDF to retain its layout.");
+    }
+    pdf.addImage(image, "JPEG", margin, margin, width, height);
+    return pdf.output("blob");
   } finally {
-    btn.disabled = false;
-    btn.textContent = origBtnText;
+    frame.remove();
   }
 }
 
-function getLivePreviewHtml() {
-  const doc = document.getElementById("previewFrame")?.contentDocument;
-  if (doc && doc.documentElement) {
-    return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
-  }
-  return lastRenderedHtml;
+function commitActiveInlineEdit() {
+  const focused = document.getElementById("previewFrame").contentDocument?.activeElement;
+  if (focused?.matches(".pdf-span[contenteditable]")) focused.blur();
 }
 
-async function printCleanInvoice() {
-  const frame = document.getElementById("previewFrame");
-  const doc = frame?.contentDocument;
-  if (doc?.activeElement && typeof doc.activeElement.blur === "function") {
-    doc.activeElement.blur();
-    await new Promise(r => setTimeout(r, 120));
-  }
-
-  const htmlToPrint = getLivePreviewHtml();
-
-  // Open standalone print window so images decode cleanly and parent UI never interferes
-  const printWin = window.open("", "_blank");
-  if (printWin && printWin.document) {
-    printWin.document.open();
-    printWin.document.write(htmlToPrint);
-    printWin.document.close();
-    const imgs = Array.from(printWin.document.images || []);
-    await Promise.all(imgs.map(i => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));
-    setTimeout(() => {
-      printWin.focus();
-      printWin.print();
-    }, 150);
-    return;
-  }
-
-  // Fallback if popup blocked
-  if (frame && frame.contentWindow) {
-    const imgs = Array.from(doc?.images || []);
-    await Promise.all(imgs.map(i => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));
-    frame.contentWindow.focus();
-    frame.contentWindow.print();
-  }
-}
-
-/* ----------------------------- Event Listeners ----------------------------- */
-
-window.addEventListener("message", (ev) => {
-  const msg = ev.data;
-  if (!msg || msg.type !== "INLINE_SPAN_EDIT") return;
-  const editor = document.getElementById("jsonEditor");
+async function exportInvoice(format) {
+  if (exporting) return;
+  const status = document.getElementById("exportStatus");
+  const buttons = document.querySelectorAll("#btnDownloadHtml, #btnPrintPdf, #btnDownloadPdf");
+  let printWindow;
   try {
-    const parsed = JSON.parse(editor.value);
-    if (!parsed.replacements || typeof parsed.replacements !== "object") {
-      parsed.replacements = {};
+    commitActiveInlineEdit();
+    const order = readEditorOrder();
+    const pack = activePack;
+    if (!pack) throw new Error("Select a valid template first.");
+    if (format === "print") {
+      // Open within the click's user activation, before any asynchronous rendering.
+      printWindow = window.open("", "_blank");
+      if (!printWindow) throw new Error("The print window was blocked. Allow pop-ups or use Download PDF.");
+      printWindow.opener = null;
     }
-    parsed.replacements[msg.spanId || msg.orig] = msg.value;
-    editor.value = JSON.stringify(parsed, null, 2);
-    renderFromEditor();
-  } catch {
-    // Ignore if JSON editor currently has syntax error
+    exporting = true;
+    buttons.forEach(button => { button.disabled = true; });
+    setStatus(status, "Preparing invoice...");
+    const invoice = await renderInvoice(pack, order);
+    if (format === "print") {
+      const doc = printWindow.document;
+      doc.open();
+      doc.write(invoice.html);
+      doc.close();
+      await waitForInvoiceAssets(doc);
+      printWindow.focus();
+      printWindow.print();
+      setStatus(status, "Invoice opened in the print tab. Choose Save as PDF in the print dialog.");
+    } else if (format === "pdf") {
+      const pdf = await renderPdfFile(invoice.html);
+      downloadBlob(`${invoice.filename}.pdf`, pdf, "application/pdf");
+      setStatus(status, `PDF ready: ${invoice.filename}.pdf. Check your downloads.`);
+    } else {
+      downloadBlob(`${invoice.filename}.html`, invoice.html, "text/html;charset=utf-8");
+      setStatus(status, "Invoice HTML ready. Check your downloads.");
+    }
+  } catch (error) {
+    printWindow?.close();
+    setStatus(status, error.message, true);
+  } finally {
+    exporting = false;
+    buttons.forEach(button => { button.disabled = false; });
   }
-});
+}
+
+function enableInlineEditing(frame) {
+  const doc = frame.contentDocument;
+  doc.querySelectorAll(".pdf-span").forEach(span => {
+    const original = span.textContent;
+    span.setAttribute("contenteditable", "plaintext-only");
+    span.spellcheck = false;
+    span.title = "Click to edit inline";
+    span.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        span.blur();
+      }
+    });
+    span.addEventListener("blur", () => {
+      const value = span.innerText.replace(/\r?\n$/, "");
+      if (value === original || doc !== frame.contentDocument) return;
+      try {
+        const order = readEditorOrder();
+        order.replacements = { ...order.replacements, [span.dataset.spanId]: value };
+        document.getElementById("jsonEditor").value = JSON.stringify(order, null, 2);
+        renderFromEditor();
+      } catch (error) {
+        span.textContent = original;
+        setStatus(document.getElementById("jsonStatus"), `Inline edit not saved: ${error.message}`, true);
+      }
+    });
+  });
+}
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnTabGenerate").addEventListener("click", () => switchTab("generate"));
   document.getElementById("btnTabIngest").addEventListener("click", () => switchTab("ingest"));
   document.getElementById("templateSelect").addEventListener("change", onSelectTemplate);
   document.getElementById("jsonEditor").addEventListener("input", renderFromEditor);
+  const preview = document.getElementById("previewFrame");
+  preview.addEventListener("load", () => enableInlineEditing(preview));
 
   document.getElementById("btnResetJson").addEventListener("click", resetSampleJson);
   document.getElementById("btnFormatJson").addEventListener("click", () => {
@@ -1946,22 +2018,19 @@ document.addEventListener("DOMContentLoaded", () => {
     e.target.value = "";
   });
 
-  document.getElementById("btnDownloadHtml").addEventListener("click", () => {
-    const htmlStr = getLivePreviewHtml();
-    if (!htmlStr) return;
-    downloadBlob(`Invoice_${currentOrderNumber}.html`, htmlStr, "text/html;charset=utf-8");
-  });
-
-  document.getElementById("btnDownloadPdf").addEventListener("click", downloadDirectPdf);
-  document.getElementById("btnPrintPdf").addEventListener("click", printCleanInvoice);
+  document.getElementById("btnDownloadHtml").addEventListener("click", () => exportInvoice("html"));
+  document.getElementById("btnDownloadPdf").addEventListener("click", () => exportInvoice("pdf"));
+  document.getElementById("btnPrintPdf").addEventListener("click", () => exportInvoice("print"));
 
   document.getElementById("btnExportPack").addEventListener("click", () => {
     if (!activePack) return;
-    let currentJson = activePack.sample_order;
+    let currentJson;
     try {
-      currentJson = JSON.parse(document.getElementById("jsonEditor").value);
-    } catch {
-      // keep sample_order fallback
+      commitActiveInlineEdit();
+      currentJson = readEditorOrder();
+    } catch (error) {
+      setStatus(document.getElementById("exportStatus"), error.message, true);
+      return;
     }
     const exportData = activePack.builtin
       ? {
@@ -2014,7 +2083,10 @@ document.addEventListener("DOMContentLoaded", () => {
     status.textContent = "Extracting PDF pages, tables & coordinates locally in your browser...";
 
     try {
-      const pack = await ingestPdfFileInBrowser(file, slug, name);
+      if (BUILTIN_PACKS.some(p => p.id === slug)) {
+        throw new Error("Choose a different template ID; this one is used by a built-in template.");
+      }
+      const pack = normalizeCustomPack(await ingestPdfFileInBrowser(file, slug, name));
       const existing = loadCustomPacks().filter(p => p.id !== pack.id);
       existing.push(pack);
       saveCustomPacks(existing);
@@ -2034,11 +2106,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!file) return;
     const status = document.getElementById("ingestStatus");
     try {
-      const pack = JSON.parse(await file.text());
-      if (!pack.id || (!Array.isArray(pack.pages) && !pack.base_builtin_id)) {
-        throw new Error("Invalid .pack.json file.");
+      const pack = normalizeCustomPack(JSON.parse(await file.text()));
+      if (BUILTIN_PACKS.some(p => p.id === pack.id)) {
+        throw new Error("This pack uses a reserved built-in template ID.");
       }
-      pack.builtin = false;
       const existing = loadCustomPacks().filter(p => p.id !== pack.id);
       existing.push(pack);
       saveCustomPacks(existing);

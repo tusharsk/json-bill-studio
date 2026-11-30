@@ -199,6 +199,19 @@ textarea#jsonEditor {
   border: 1px solid #fecaca;
 }
 
+#exportStatus {
+  margin: 0 16px 8px;
+}
+
+.export-frame {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 830px;
+  height: 1120px;
+  border: 0;
+}
+
 .legal-note {
   background: var(--warn-bg);
   color: var(--warn-text);
@@ -235,6 +248,11 @@ textarea#jsonEditor {
 
 .btn-primary:hover {
   background: var(--accent-hover);
+}
+
+.btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .btn-secondary {
