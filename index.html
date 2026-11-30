@@ -7,7 +7,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'none'; base-uri 'none'; object-src 'none'" />
   <title>Invoice Studio</title>
   <link rel="stylesheet" href="./studio.css?v=3" />
-  <script defer src="./studio.js?v=3"></script>
+  <script defer src="./studio.js?v=4"></script>
 </head>
 <body>
   <header>
@@ -20,6 +20,7 @@
       <p>Paste your order JSON or choose a file. Enter your own business details and invoice number; the website does not use your local invoice counter.</p>
       <div class="actions">
         <button id="sampleButton" type="button">Load sample</button>
+        <button id="foodSampleButton" type="button">Load food-order sample</button>
         <label class="file-label">Load order JSON <input id="orderFile" type="file" accept=".json,application/json" /></label>
       </div>
       <label class="editor-label" for="orderJson">Order JSON</label>

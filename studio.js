@@ -81,24 +81,34 @@ function loadSample() {
   generatePreview();
 }
 
-editor.addEventListener("input", () => invalidate("Data changed. Generate a new preview before printing."));
-document.querySelector("#sampleButton").addEventListener("click", loadSample);
-previewButton.addEventListener("click", generatePreview);
-document.querySelector("#orderFile").addEventListener("change", async event => {
-  const file = event.target.files[0];
-  if (!file) return;
+async function loadOrderJson(read, errorMessage) {
   invalidate("Loading order JSON...");
   const selectedAt = revision;
   try {
-    const text = await file.text();
+    const text = await read();
     if (selectedAt !== revision) return;
     editor.value = text;
     generatePreview();
   } catch (error) {
-    if (selectedAt === revision) showStatus(`Could not read the order file: ${error.message}`, true);
-  } finally {
-    event.target.value = "";
+    if (selectedAt === revision) showStatus(`${errorMessage}: ${error.message}`, true);
   }
+}
+
+editor.addEventListener("input", () => invalidate("Data changed. Generate a new preview before printing."));
+document.querySelector("#sampleButton").addEventListener("click", loadSample);
+document.querySelector("#foodSampleButton").addEventListener("click", () =>
+  loadOrderJson(async () => {
+    const response = await fetch("./examples/food-order.json");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.text();
+  }, "Could not load the food-order sample")
+);
+previewButton.addEventListener("click", generatePreview);
+document.querySelector("#orderFile").addEventListener("change", event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  event.target.value = "";
+  loadOrderJson(() => file.text(), "Could not read the order file");
 });
 
 printButton.addEventListener("click", async () => {

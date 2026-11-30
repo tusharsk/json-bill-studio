@@ -6,6 +6,8 @@
 2. Select **Generate preview** and check the item rows and totals.
 3. Select **Print / Save as PDF** and choose **Save as PDF** in your browser's print dialog. Long invoices flow across pages; the output is not a screenshot.
 
+Try **Load food-order sample** to preview a [fictional food order](./examples/food-order.json) in the standard layout.
+
 The browser downloads the Python runtime and template code on first use. Invoice data stays in the browser. The hosted app includes the brand-neutral standard template only, not private vendor packs or the local invoice number counter.
 
 [The legacy browser app](https://tusharsk.github.io/json-bill-studio/browser.html) remains available on the same origin to recover saved packs in the original browser and profile. These `.pack.json` files are not directly compatible with the Python templates.

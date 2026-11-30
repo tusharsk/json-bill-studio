@@ -1,0 +1,24 @@
+{
+  "title": "FOOD ORDER SAMPLE",
+  "invoice_number": "DEMO-FOOD-001",
+  "order_number": "DEMO-ORDER-001",
+  "date": "2026-01-16",
+  "company": {
+    "name": "Example Kitchen"
+  },
+  "customer": {
+    "name": "Example Customer"
+  },
+  "items": [
+    {
+      "name": "Vegetable Pizza",
+      "qty": 4,
+      "rate": "545.00"
+    }
+  ],
+  "discount": "75.00",
+  "packaging_charge": "35.00",
+  "tax_mode": "cgst_sgst",
+  "tax_rate": "5.00",
+  "notes": "Fictional example. Not a tax invoice or proof of payment."
+}
